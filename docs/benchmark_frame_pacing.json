@@ -2,29 +2,29 @@
     {
         "condition":  "Baseline (No Companion)",
         "frames":  2159,
-        "avg_fps":  143.9,
-        "one_percent_low_fps":  108.24,
-        "p99_frame_ms":  7.79
+        "avg_fps":  143.88,
+        "one_percent_low_fps":  98.51,
+        "p99_frame_ms":  8.5
     },
     {
         "condition":  "PipFit Normal Window",
-        "frames":  2156,
-        "avg_fps":  143.68,
-        "one_percent_low_fps":  102.52,
-        "p99_frame_ms":  7.75
+        "frames":  2161,
+        "avg_fps":  144.03,
+        "one_percent_low_fps":  108.4,
+        "p99_frame_ms":  8.86
     },
     {
         "condition":  "PipFit Always-on-Top",
         "frames":  2162,
         "avg_fps":  144.02,
-        "one_percent_low_fps":  126.73,
-        "p99_frame_ms":  7.71
+        "one_percent_low_fps":  110.52,
+        "p99_frame_ms":  8.82
     },
     {
         "condition":  "Microsoft Edge (Single Tab)",
-        "frames":  2158,
-        "avg_fps":  143.82,
-        "one_percent_low_fps":  115.6,
-        "p99_frame_ms":  7.67
+        "frames":  2161,
+        "avg_fps":  144.02,
+        "one_percent_low_fps":  123.08,
+        "p99_frame_ms":  7.71
     }
 ]

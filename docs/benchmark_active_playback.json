@@ -1,0 +1,46 @@
+{
+    "timestamp":  "2026-12-12T22:01:46.2844994+07:00",
+    "url":  "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+    "logical_cores":  12,
+    "edge_version":  "159.0.4402.55",
+    "results":  [
+                    {
+                        "label":  "PipFit v0.1.1 (Gaming Mode)",
+                        "playback_clicked":  true,
+                        "processes_avg":  9,
+                        "processes_max":  9,
+                        "private_mb_avg":  753.86,
+                        "private_mb_peak":  867.98,
+                        "working_set_mb_avg":  1117.52,
+                        "working_set_mb_peak":  1232.02,
+                        "cpu_pct_avg":  1.45,
+                        "cpu_pct_peak":  2.9,
+                        "gpu_3d_pct_avg":  0,
+                        "gpu_3d_pct_peak":  0.07,
+                        "gpu_decode_pct_avg":  19.58,
+                        "gpu_decode_pct_peak":  24.39,
+                        "active_gpu_luids":  [
+                                                 "VideoDecode:0x00000000_0x0000f7c2"
+                                             ]
+                    },
+                    {
+                        "label":  "Microsoft Edge (Single Tab)",
+                        "playback_clicked":  true,
+                        "processes_avg":  11.5,
+                        "processes_max":  15,
+                        "private_mb_avg":  766.5,
+                        "private_mb_peak":  961.86,
+                        "working_set_mb_avg":  1158.7,
+                        "working_set_mb_peak":  1402.18,
+                        "cpu_pct_avg":  1.6,
+                        "cpu_pct_peak":  3.13,
+                        "gpu_3d_pct_avg":  0,
+                        "gpu_3d_pct_peak":  0,
+                        "gpu_decode_pct_avg":  3.23,
+                        "gpu_decode_pct_peak":  3.77,
+                        "active_gpu_luids":  [
+                                                 "VideoDecode:0x00000000_0x0000f7c2"
+                                             ]
+                    }
+                ]
+}

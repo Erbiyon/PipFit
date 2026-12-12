@@ -1,28 +1,28 @@
 {
-    "timestamp":  "2026-12-12T09:10:42.0508667+07:00",
+    "timestamp":  "2026-12-12T21:47:50.6952698+07:00",
     "url":  "https://www.youtube.com/watch?v=LXb3EKWsInQ",
     "logical_cores":  12,
-    "edge_version":  "158.0.4370.61",
+    "edge_version":  "159.0.4402.55",
     "cold_startup":  {
                          "pipfit":  {
                                         "runs_ms":  [
-                                                        83,
-                                                        32,
-                                                        31
+                                                        216,
+                                                        48,
+                                                        47
                                                     ],
-                                        "avg_ms":  48.7,
-                                        "min_ms":  31,
-                                        "max_ms":  83
+                                        "avg_ms":  103.7,
+                                        "min_ms":  47,
+                                        "max_ms":  216
                                     },
                          "edge":  {
                                       "runs_ms":  [
-                                                      609,
-                                                      525,
-                                                      465
+                                                      738,
+                                                      476,
+                                                      413
                                                   ],
-                                      "avg_ms":  533,
-                                      "min_ms":  465,
-                                      "max_ms":  609
+                                      "avg_ms":  542.3,
+                                      "min_ms":  413,
+                                      "max_ms":  738
                                   }
                      },
     "steady_state":  [
@@ -32,12 +32,12 @@
                                  "label":  "PipFit (Normal)",
                                  "processes_avg":  9,
                                  "processes_max":  9,
-                                 "private_mb_avg":  532.06,
-                                 "private_mb_peak":  748.82,
-                                 "working_set_mb_avg":  903.49,
-                                 "working_set_mb_peak":  1108.67,
-                                 "cpu_pct_avg":  0.14,
-                                 "cpu_pct_peak":  0.8,
+                                 "private_mb_avg":  521.71,
+                                 "private_mb_peak":  742.44,
+                                 "working_set_mb_avg":  895.52,
+                                 "working_set_mb_peak":  1105.93,
+                                 "cpu_pct_avg":  0.09,
+                                 "cpu_pct_peak":  0.63,
                                  "gpu_3d_pct_avg":  0,
                                  "gpu_3d_pct_peak":  0,
                                  "gpu_decode_pct_avg":  0,
@@ -53,12 +53,12 @@
                                  "label":  "PipFit (Gaming Mode)",
                                  "processes_avg":  9,
                                  "processes_max":  9,
-                                 "private_mb_avg":  539.53,
-                                 "private_mb_peak":  819.58,
-                                 "working_set_mb_avg":  907.47,
-                                 "working_set_mb_peak":  1176.16,
-                                 "cpu_pct_avg":  0.16,
-                                 "cpu_pct_peak":  0.98,
+                                 "private_mb_avg":  553.16,
+                                 "private_mb_peak":  771.83,
+                                 "working_set_mb_avg":  925.05,
+                                 "working_set_mb_peak":  1132.52,
+                                 "cpu_pct_avg":  0.47,
+                                 "cpu_pct_peak":  8.64,
                                  "gpu_3d_pct_avg":  0,
                                  "gpu_3d_pct_peak":  0,
                                  "gpu_decode_pct_avg":  0,
@@ -72,14 +72,14 @@
                              "Running steady-state benchmark: Microsoft Edge (Single Tab) (15s settle + 30s sample)...",
                              {
                                  "label":  "Microsoft Edge (Single Tab)",
-                                 "processes_avg":  10.9,
-                                 "processes_max":  11,
-                                 "private_mb_avg":  738.48,
-                                 "private_mb_peak":  877.11,
-                                 "working_set_mb_avg":  1114.39,
-                                 "working_set_mb_peak":  1238.78,
-                                 "cpu_pct_avg":  0.38,
-                                 "cpu_pct_peak":  2.4,
+                                 "processes_avg":  11.1,
+                                 "processes_max":  12,
+                                 "private_mb_avg":  1593.43,
+                                 "private_mb_peak":  1935.05,
+                                 "working_set_mb_avg":  1977.9,
+                                 "working_set_mb_peak":  2308.64,
+                                 "cpu_pct_avg":  4.82,
+                                 "cpu_pct_peak":  15.61,
                                  "gpu_3d_pct_avg":  0,
                                  "gpu_3d_pct_peak":  0,
                                  "gpu_decode_pct_avg":  0,

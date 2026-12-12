@@ -165,13 +165,13 @@ function Measure-SteadyState([string]$label, [string]$kind, [bool]$gamingMode) {
             try {
                 $gpuCounter = (Get-Counter "\GPU Engine(*)\Utilization Percentage" -ErrorAction SilentlyContinue).CounterSamples
                 foreach ($c in $gpuCounter) {
-                    if ($c.InstanceName -match "pid_(\d+)_luid_(0x[0-9a-fA-F_]+)_phys_\d+_eng_\d+_engtype_(\w+)") {
+                    if ($c.InstanceName -match "pid_(\d+)_luid_([0-9a-fA-FxX_]+)_phys_\d+_eng_\d+_engtype_(.+)$") {
                         $cpid = [int]$Matches[1]
                         $luid = $Matches[2]
                         $eng = $Matches[3]
                         if ($pids -contains $cpid) {
                             if ($eng -eq "3D") { $s3d += $c.CookedValue; if ($c.CookedValue -gt 0.1) { $luids["3D:$luid"] = $true } }
-                            if ($eng -eq "VideoDecode") { $sdec += $c.CookedValue; if ($c.CookedValue -gt 0.1) { $luids["VideoDecode:$luid"] = $true } }
+                            if ($eng -like "VideoDecode*") { $sdec += $c.CookedValue; if ($c.CookedValue -gt 0.1) { $luids["VideoDecode:$luid"] = $true } }
                         }
                     }
                 }
