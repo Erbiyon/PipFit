@@ -1,0 +1,93 @@
+{
+    "timestamp":  "2026-12-12T09:10:42.0508667+07:00",
+    "url":  "https://www.youtube.com/watch?v=LXb3EKWsInQ",
+    "logical_cores":  12,
+    "edge_version":  "158.0.4370.61",
+    "cold_startup":  {
+                         "pipfit":  {
+                                        "runs_ms":  [
+                                                        83,
+                                                        32,
+                                                        31
+                                                    ],
+                                        "avg_ms":  48.7,
+                                        "min_ms":  31,
+                                        "max_ms":  83
+                                    },
+                         "edge":  {
+                                      "runs_ms":  [
+                                                      609,
+                                                      525,
+                                                      465
+                                                  ],
+                                      "avg_ms":  533,
+                                      "min_ms":  465,
+                                      "max_ms":  609
+                                  }
+                     },
+    "steady_state":  [
+                         [
+                             "Running steady-state benchmark: PipFit (Normal) (15s settle + 30s sample)...",
+                             {
+                                 "label":  "PipFit (Normal)",
+                                 "processes_avg":  9,
+                                 "processes_max":  9,
+                                 "private_mb_avg":  532.06,
+                                 "private_mb_peak":  748.82,
+                                 "working_set_mb_avg":  903.49,
+                                 "working_set_mb_peak":  1108.67,
+                                 "cpu_pct_avg":  0.14,
+                                 "cpu_pct_peak":  0.8,
+                                 "gpu_3d_pct_avg":  0,
+                                 "gpu_3d_pct_peak":  0,
+                                 "gpu_decode_pct_avg":  0,
+                                 "gpu_decode_pct_peak":  0,
+                                 "active_gpu_luids":  [
+
+                                                      ]
+                             }
+                         ],
+                         [
+                             "Running steady-state benchmark: PipFit (Gaming Mode) (15s settle + 30s sample)...",
+                             {
+                                 "label":  "PipFit (Gaming Mode)",
+                                 "processes_avg":  9,
+                                 "processes_max":  9,
+                                 "private_mb_avg":  539.53,
+                                 "private_mb_peak":  819.58,
+                                 "working_set_mb_avg":  907.47,
+                                 "working_set_mb_peak":  1176.16,
+                                 "cpu_pct_avg":  0.16,
+                                 "cpu_pct_peak":  0.98,
+                                 "gpu_3d_pct_avg":  0,
+                                 "gpu_3d_pct_peak":  0,
+                                 "gpu_decode_pct_avg":  0,
+                                 "gpu_decode_pct_peak":  0,
+                                 "active_gpu_luids":  [
+
+                                                      ]
+                             }
+                         ],
+                         [
+                             "Running steady-state benchmark: Microsoft Edge (Single Tab) (15s settle + 30s sample)...",
+                             {
+                                 "label":  "Microsoft Edge (Single Tab)",
+                                 "processes_avg":  10.9,
+                                 "processes_max":  11,
+                                 "private_mb_avg":  738.48,
+                                 "private_mb_peak":  877.11,
+                                 "working_set_mb_avg":  1114.39,
+                                 "working_set_mb_peak":  1238.78,
+                                 "cpu_pct_avg":  0.38,
+                                 "cpu_pct_peak":  2.4,
+                                 "gpu_3d_pct_avg":  0,
+                                 "gpu_3d_pct_peak":  0,
+                                 "gpu_decode_pct_avg":  0,
+                                 "gpu_decode_pct_peak":  0,
+                                 "active_gpu_luids":  [
+
+                                                      ]
+                             }
+                         ]
+                     ]
+}

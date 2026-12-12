@@ -1,0 +1,6 @@
+/target
+/release
+/gen
+*.log
+*.tmp
+.DS_Store
