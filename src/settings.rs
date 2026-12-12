@@ -9,10 +9,13 @@ use crate::error::PipFitError;
 use crate::gaming_mode::GamingModeController;
 use crate::hotkeys::HotkeyController;
 use crate::menu::MenuSyncHandles;
-use crate::state::{load_state, save_state_atomic, AppState, Preferences};
+use crate::state::{load_state, save_state_atomic, validate_youtube_url, AppState, Bookmark, Preferences};
 use crate::tray::{tooltip_for_mode, TRAY_ID};
 use crate::webview::MAIN_WINDOW_LABEL;
 use crate::window::WindowController;
+
+pub const MAX_BOOKMARKS: usize = 25;
+const MAX_BOOKMARK_TITLE_CHARS: usize = 64;
 
 pub const OPACITY_PRESETS: &[(u8, &str)] = &[
     (255, "100% (Opaque)"),
@@ -43,6 +46,41 @@ pub fn matching_compact_preset(width: u32, height: u32) -> Option<(u32, u32)> {
         .iter()
         .find(|&&(w, h, _)| w == width && h == height)
         .map(|&(w, h, _)| (w, h))
+}
+
+/// Normalizes and inserts or updates a YouTube bookmark in-place.
+pub fn upsert_bookmark(
+    list: &mut Vec<Bookmark>,
+    title: String,
+    raw_url: String,
+) -> Result<(), PipFitError> {
+    let validated = validate_youtube_url(&raw_url)?;
+    let url = validated.to_string();
+
+    let clean_title: String = title
+        .trim()
+        .chars()
+        .take(MAX_BOOKMARK_TITLE_CHARS)
+        .collect::<String>();
+    let final_title = if clean_title.is_empty() {
+        "YouTube".to_owned()
+    } else {
+        clean_title
+    };
+
+    if let Some(existing) = list.iter_mut().find(|b| b.url == url) {
+        existing.title = final_title;
+        return Ok(());
+    }
+
+    if list.len() >= MAX_BOOKMARKS {
+        list.remove(0);
+    }
+    list.push(Bookmark {
+        title: final_title,
+        url,
+    });
+    Ok(())
 }
 
 /// Manages runtime settings actions: editing `state.json`, opening logs, reloading
@@ -92,10 +130,11 @@ impl SettingsController {
     }
 
     /// Reloads `preferences` (including custom `hotkeys`, `click_through_opacity`,
-    /// `gaming_mode`, and `global_hotkeys_enabled`) from `state.json` without restarting.
+    /// `gaming_mode`, and `global_hotkeys_enabled`) and `bookmarks` from `state.json` without restarting.
     pub fn reload_from_disk<R: Runtime>(&self, app: &AppHandle<R>) -> Result<AppState, PipFitError> {
         let disk_state = load_state(&self.state_path);
         let prefs = disk_state.preferences.clone();
+        let bookmarks = disk_state.bookmarks.clone();
 
         {
             let mut guard = self
@@ -103,10 +142,14 @@ impl SettingsController {
                 .lock()
                 .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
             guard.preferences = prefs.clone();
+            guard.bookmarks = bookmarks.clone();
         }
 
         self.apply_preferences_runtime(app, &prefs)?;
-        info!("reloaded preferences and hotkeys from state.json");
+        if let Some(sync) = app.try_state::<MenuSyncHandles<R>>() {
+            sync.sync_bookmarks(app, &bookmarks);
+        }
+        info!("reloaded preferences, hotkeys, and bookmarks from state.json");
 
         let snapshot = self
             .shared_state
@@ -114,6 +157,50 @@ impl SettingsController {
             .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?
             .clone();
         Ok(snapshot)
+    }
+
+    /// Adds or updates a YouTube bookmark in `shared_state` and persists `state.json`.
+    pub fn add_or_update_bookmark(
+        &self,
+        title: String,
+        url: String,
+    ) -> Result<Vec<Bookmark>, PipFitError> {
+        let mut guard = self
+            .shared_state
+            .lock()
+            .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
+        upsert_bookmark(&mut guard.bookmarks, title, url)?;
+        save_state_atomic(&self.state_path, &guard)?;
+        info!(count = guard.bookmarks.len(), "saved YouTube bookmark");
+        Ok(guard.bookmarks.clone())
+    }
+
+    /// Removes any bookmark matching `url` and persists `state.json`.
+    pub fn remove_bookmark_by_url(&self, url: &str) -> Result<Vec<Bookmark>, PipFitError> {
+        let normalized = validate_youtube_url(url)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| url.trim().to_owned());
+        let mut guard = self
+            .shared_state
+            .lock()
+            .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
+        let before = guard.bookmarks.len();
+        guard
+            .bookmarks
+            .retain(|b| b.url != normalized && b.url != url.trim());
+        if guard.bookmarks.len() != before {
+            save_state_atomic(&self.state_path, &guard)?;
+            info!(count = guard.bookmarks.len(), "removed YouTube bookmark");
+        }
+        Ok(guard.bookmarks.clone())
+    }
+
+    /// Returns the URL of the bookmark at `index`, if present.
+    pub fn bookmark_url_at(&self, index: usize) -> Option<String> {
+        self.shared_state
+            .lock()
+            .ok()
+            .and_then(|g| g.bookmarks.get(index).map(|b| b.url.clone()))
     }
 
     /// Resets `preferences` (hotkeys, opacity, gaming mode, global hotkeys toggle) to defaults,
@@ -192,8 +279,46 @@ impl SettingsController {
 #[cfg(test)]
 mod tests {
     use super::{
-        matching_compact_preset, nearest_opacity_preset, COMPACT_SIZE_PRESETS, OPACITY_PRESETS,
+        matching_compact_preset, nearest_opacity_preset, upsert_bookmark, Bookmark,
+        COMPACT_SIZE_PRESETS, MAX_BOOKMARKS, OPACITY_PRESETS,
     };
+
+    #[test]
+    fn upsert_bookmark_deduplicates_and_enforces_capacity() {
+        let mut list: Vec<Bookmark> = Vec::new();
+        upsert_bookmark(
+            &mut list,
+            "Guide 1".to_owned(),
+            "https://www.youtube.com/watch?v=vid1".to_owned(),
+        )
+        .expect("valid bookmark");
+        assert_eq!(list.len(), 1);
+
+        upsert_bookmark(
+            &mut list,
+            "Guide 1 Updated".to_owned(),
+            "https://www.youtube.com/watch?v=vid1".to_owned(),
+        )
+        .expect("update existing");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Guide 1 Updated");
+
+        for idx in 2..=(MAX_BOOKMARKS + 3) {
+            upsert_bookmark(
+                &mut list,
+                format!("Video {idx}"),
+                format!("https://www.youtube.com/watch?v=vid{idx}"),
+            )
+            .expect("insert");
+        }
+        assert_eq!(list.len(), MAX_BOOKMARKS);
+        assert!(upsert_bookmark(
+            &mut list,
+            "Bad".to_owned(),
+            "https://example.com/watch?v=1".to_owned()
+        )
+        .is_err());
+    }
 
     #[test]
     fn opacity_presets_include_default_and_map_nearest_values() {

@@ -4,9 +4,9 @@ use tauri::{AppHandle, Runtime};
 
 use crate::error::PipFitError;
 use crate::menu::{
-    build_media_submenu, build_settings_submenu, scoped_id, MenuSyncHandles, KEY_ALWAYS_ON_TOP,
-    KEY_CLICK_THROUGH, KEY_COMPACT_MODE, KEY_GAMING_MODE, KEY_OPEN_CLIPBOARD, KEY_QUIT,
-    KEY_RESET_POSITION, KEY_SHOW_FOCUS,
+    build_bookmarks_submenu, build_media_submenu, build_settings_submenu, build_snap_submenu,
+    scoped_id, MenuSyncHandles, KEY_ALWAYS_ON_TOP, KEY_CLICK_THROUGH, KEY_COMPACT_MODE,
+    KEY_GAMING_MODE, KEY_OPEN_CLIPBOARD, KEY_QUIT, KEY_RESET_POSITION, KEY_SHOW_FOCUS,
 };
 use crate::state::AppState;
 use crate::webview::controls::MediaStatusSnapshot;
@@ -78,6 +78,9 @@ pub fn init_tray<R: Runtime>(
         None::<&str>,
     )?;
 
+    let bookmarks_submenu =
+        build_bookmarks_submenu(app, prefix, &initial_state.bookmarks, None, Some(sync))?;
+    let snap_submenu = build_snap_submenu(app, prefix)?;
     let media_submenu = build_media_submenu(
         app,
         prefix,
@@ -111,11 +114,13 @@ pub fn init_tray<R: Runtime>(
         &[
             &show_item,
             &open_clipboard_item,
+            &bookmarks_submenu,
             &sep1,
             &gaming_mode_item,
             &always_on_top_item,
             &compact_mode_item,
             &click_through_item,
+            &snap_submenu,
             &reset_pos_item,
             &sep2,
             &media_submenu,

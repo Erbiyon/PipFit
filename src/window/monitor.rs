@@ -5,6 +5,14 @@ pub const MIN_WINDOW_HEIGHT: u32 = 200;
 const MIN_OVERLAP_WIDTH: i64 = 100;
 const MIN_OVERLAP_HEIGHT: i64 = 80;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 /// Physical-pixel work area rectangle of an attached Windows display monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorRect {
@@ -204,6 +212,84 @@ pub fn validate_bounds_for_monitors(
     sanitized
 }
 
+/// Finds the monitor best matching `bounds` (center containment, then largest visible overlap,
+/// falling back to `primary` or the first attached monitor).
+pub fn monitor_for_bounds(
+    bounds: WindowBounds,
+    monitors: &[MonitorRect],
+    primary: Option<MonitorRect>,
+) -> Option<MonitorRect> {
+    let center_x = bounds.x as i64 + (bounds.width as i64 / 2);
+    let center_y = bounds.y as i64 + (bounds.height as i64 / 2);
+
+    monitors
+        .iter()
+        .copied()
+        .find(|m| m.contains_point(center_x, center_y))
+        .or_else(|| {
+            monitors
+                .iter()
+                .copied()
+                .filter_map(|m| {
+                    let (ow, oh) = m.overlap_dimensions(bounds);
+                    if ow > 0 && oh > 0 {
+                        Some((m, ow * oh))
+                    } else {
+                        None
+                    }
+                })
+                .max_by_key(|&(_, area)| area)
+                .map(|(m, _)| m)
+        })
+        .or(primary)
+        .or_else(|| monitors.first().copied())
+}
+
+/// Computes physical-pixel bounds snapped cleanly into a corner of `work_area`,
+/// reserving `top_clearance` on top corners so floating `CompactBar` stays flush above the window.
+pub fn compute_corner_snap_bounds(
+    current: WindowBounds,
+    corner: SnapCorner,
+    work_area: MonitorRect,
+    margin: i32,
+    top_clearance: i32,
+) -> WindowBounds {
+    let margin = margin.max(0);
+    let top_pad = top_clearance.max(margin);
+
+    let avail_w = (work_area.width as i64 - 2 * margin as i64).max(MIN_WINDOW_WIDTH as i64) as u32;
+    let avail_h = (work_area.height as i64 - top_pad as i64 - margin as i64)
+        .max(MIN_WINDOW_HEIGHT as i64) as u32;
+
+    let width = current.width.clamp(MIN_WINDOW_WIDTH, avail_w).min(work_area.width);
+    let height = current.height.clamp(MIN_WINDOW_HEIGHT, avail_h).min(work_area.height);
+
+    let x = match corner {
+        SnapCorner::TopLeft | SnapCorner::BottomLeft => (work_area.x as i64 + margin as i64)
+            .min(work_area.right() - width as i64)
+            .max(work_area.x as i64),
+        SnapCorner::TopRight | SnapCorner::BottomRight => {
+            (work_area.right() - width as i64 - margin as i64).max(work_area.x as i64)
+        }
+    };
+
+    let y = match corner {
+        SnapCorner::TopLeft | SnapCorner::TopRight => (work_area.y as i64 + top_pad as i64)
+            .min(work_area.bottom() - height as i64)
+            .max(work_area.y as i64),
+        SnapCorner::BottomLeft | SnapCorner::BottomRight => {
+            (work_area.bottom() - height as i64 - margin as i64).max(work_area.y as i64)
+        }
+    };
+
+    WindowBounds {
+        x: x as i32,
+        y: y as i32,
+        width,
+        height,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +396,48 @@ mod tests {
         let (monitors, primary) = enumerate_work_areas();
         assert!(!monitors.is_empty(), "expected at least one active monitor");
         assert!(primary.is_some(), "expected a primary monitor");
+    }
+
+    #[test]
+    fn corner_snap_places_window_with_compact_bar_top_clearance() {
+        let work = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        let win = WindowBounds {
+            x: 200,
+            y: 200,
+            width: 640,
+            height: 360,
+        };
+
+        let tl = compute_corner_snap_bounds(win, SnapCorner::TopLeft, work, 12, 34);
+        assert_eq!((tl.x, tl.y, tl.width, tl.height), (12, 34, 640, 360));
+
+        let tr = compute_corner_snap_bounds(win, SnapCorner::TopRight, work, 12, 34);
+        assert_eq!((tr.x, tr.y), (1920 - 640 - 12, 34));
+
+        let bl = compute_corner_snap_bounds(win, SnapCorner::BottomLeft, work, 12, 34);
+        assert_eq!((bl.x, bl.y), (12, 1032 - 360 - 12));
+
+        let br = compute_corner_snap_bounds(win, SnapCorner::BottomRight, work, 12, 34);
+        assert_eq!((br.x, br.y), (1920 - 640 - 12, 1032 - 360 - 12));
+    }
+
+    #[test]
+    fn corner_snap_targets_secondary_monitor_containing_window() {
+        let (monitors, primary) = dual_monitors();
+        let on_left = WindowBounds {
+            x: -1400,
+            y: 200,
+            width: 640,
+            height: 360,
+        };
+        let target_mon = monitor_for_bounds(on_left, &monitors, primary).expect("monitor found");
+        assert_eq!(target_mon.x, -1920);
+        let br = compute_corner_snap_bounds(on_left, SnapCorner::BottomRight, target_mon, 16, 34);
+        assert_eq!((br.x, br.y), (-640 - 16, 1040 - 360 - 16));
     }
 }

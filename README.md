@@ -14,7 +14,7 @@
 
 ## Features, Menus & Default Global Hotkeys
 
-All controls and preferences are exposed directly via PipFit's **single-row dark integrated Titlebar** (`PipFit | View | Media | Settings` dropdowns on the left, `Game | Pin | Compact | Overlay` quick toggles + window controls on the right), the **Windows System Tray** (with mirrored **View**, **Media & Navigation**, and **Settings** submenus), and configurable **Global Hotkeys** (editable in `%LOCALAPPDATA%\PipFit\state.json`):
+All controls and preferences are exposed directly via PipFit's **single-row dark integrated Titlebar** (`PipFit | View | Media | Settings | ← → ↻` on the left, icon quick toggles for **Gaming Mode / Always on Top / Borderless Compact / Click-Through Overlay** + window controls on the right), the **Windows System Tray** (with mirrored **View**, **Media & Navigation**, and **Settings** submenus), and configurable **Global Hotkeys** (editable in `%LOCALAPPDATA%\PipFit\state.json`):
 
 * **Native `Settings` Menu (TitleBar & System Tray):**
   * Toggle **Enable Global Hotkeys**
@@ -22,9 +22,14 @@ All controls and preferences are exposed directly via PipFit's **single-row dark
   * **Compact Size Preset** (`Small 640x360`, `Medium 800x450`, `Large 960x540` — 16:9) with active checkmark (`✓`)
   * **Edit Config & Hotkeys (`state.json`)** in Notepad + **Reload Settings & Hotkeys** live without restarting
   * **Open Logs Folder** + **Reset Settings to Defaults**
-* **Live `Media` Menu Indicators:**
-  * Shows live checkmarks (`✓`) for **Play / Pause** (`IsDocumentPlayingAudio`) and **Mute / Unmute** (`IsMuted`), live per-app WASAPI volume (`[XX%]`), and automatic Back/Forward history availability.
-  *(Note: the Window TitleBar hides automatically in Borderless Compact Mode and HTML5 Fullscreen; a lightweight Win32 floating handle stays visible above the top-right corner in Borderless Compact Mode (`Move | Menu | Normal`) and during Click-Through Overlay (`Move | Menu | Unlock`)—and left/right-clicking the System Tray icon also opens the full menu).*
+* **Live `Media` & `Settings` Menu Indicators:**
+  * `Media` shows live checkmarks (`✓`) for **Play / Pause** (`IsDocumentPlayingAudio`) and **Mute / Unmute** (`IsMuted`), live WASAPI per-app volume (`[XX%]`), `-10s` / `+10s` seek controls, and automatic Back/Forward history availability.
+  * `Settings` shows active checkmarks (`✓`) for **Overlay Opacity**, **Compact Size Preset**, and **Enable Global Hotkeys**, plus live reload (`state.json`) and Notepad/Logs shortcuts.
+* **YouTube Bookmarks (`PipFit → Bookmarks` / Tray):**
+  * Save, remove, and switch between bookmarked YouTube guides/playlists stored in `state.json` without leaving the game or spawning extra tabs.
+* **Corner Snap (`View → Snap to Corner` / Tray):**
+  * Snap Normal or Compact windows cleanly to **Top-Left**, **Top-Right**, **Bottom-Left**, or **Bottom-Right** on the active monitor while reserving space for the floating handle.
+  *(Note: the Window TitleBar hides automatically in Borderless Compact Mode and HTML5 Fullscreen; a PiP-style rounded floating icon pill (`Move | Menu | Expand/Unlock`) stays tucked cleanly inside the top-right corner of the video at subtle idle opacity and brightens on hover—and left/right-clicking the System Tray icon also opens the full menu).*
 
 | Action | Default Hotkey | Notes |
 |---|---|---|
@@ -34,6 +39,7 @@ All controls and preferences are exposed directly via PipFit's **single-row dark
 | **Click-Through Overlay** | `Ctrl+Alt+Shift+X` | Toggles `WS_EX_LAYERED \| WS_EX_TRANSPARENT` + Always-on-Top (never persisted across restarts) |
 | **Open YouTube URL from Clipboard** | `Ctrl+Alt+Shift+V` | Validates HTTPS YouTube domains (`youtube.com`, `youtu.be`, `m.youtube.com`, `music.youtube.com`) |
 | **Play / Pause** | `Ctrl+Alt+Shift+P` | Sends non-focus-stealing `VK_MEDIA_PLAY_PAUSE` |
+| **Seek -10s / +10s** | `Ctrl+Alt+Shift+J` / `L` | Sends native `J` / `L` keys to YouTube without DOM/JS injection |
 | **Mute / Unmute** | `Ctrl+Alt+Shift+M` | Native `ICoreWebView2_8::SetIsMuted` |
 | **Volume +5% / -5%** | `Ctrl+Alt+Shift+ArrowUp` / `ArrowDown` | Per-app WASAPI `ISimpleAudioVolume` targeting PipFit's process tree |
 | **Back / Forward / Reload** | `Ctrl+Alt+Shift+ArrowLeft` / `ArrowRight` / `R` | Native `ICoreWebView2` navigation |

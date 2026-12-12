@@ -225,8 +225,9 @@ fn attach_windows_webview2_handlers<R: Runtime>(
             }
         };
 
-        // 1. Native SPA URL tracking via SourceChanged (zero JS injection).
+        // 1. Native SPA URL tracking + live Back/Forward button state via SourceChanged.
         let source_state = Arc::clone(&shared_state);
+        let source_window = fs_window.clone();
         let source_handler = SourceChangedEventHandler::create(Box::new(move |sender, _args| {
             if let Some(wv) = sender {
                 let mut uri_ptr = PWSTR::null();
@@ -240,6 +241,17 @@ fn attach_windows_webview2_handlers<R: Runtime>(
                             }
                         }
                     }
+                }
+                let mut can_back = windows_core::BOOL::from(false);
+                let mut can_forward = windows_core::BOOL::from(false);
+                let _ = unsafe { wv.CanGoBack(&mut can_back) };
+                let _ = unsafe { wv.CanGoForward(&mut can_forward) };
+                if let Some(win_ctrl) = source_window.app_handle().try_state::<WindowController>() {
+                    win_ctrl.update_navigation_state(
+                        &source_window,
+                        can_back.as_bool(),
+                        can_forward.as_bool(),
+                    );
                 }
             }
             Ok(())
@@ -426,6 +438,22 @@ fn attach_windows_webview2_handlers<R: Runtime>(
             let mut is_success = windows_core::BOOL::from(false);
             if let Some(event_args) = args {
                 let _ = unsafe { event_args.IsSuccess(&mut is_success) };
+            }
+            if is_success.as_bool() {
+                if let Some(ref wv) = sender {
+                    let mut can_back = windows_core::BOOL::from(false);
+                    let mut can_forward = windows_core::BOOL::from(false);
+                    let _ = unsafe { wv.CanGoBack(&mut can_back) };
+                    let _ = unsafe { wv.CanGoForward(&mut can_forward) };
+                    if let Some(win_ctrl) = nav_window.app_handle().try_state::<WindowController>()
+                    {
+                        win_ctrl.update_navigation_state(
+                            &nav_window,
+                            can_back.as_bool(),
+                            can_forward.as_bool(),
+                        );
+                    }
+                }
             }
             if is_success.as_bool() && startup_compact_pending.swap(false, Ordering::AcqRel) {
                 if let Some(wv) = sender {

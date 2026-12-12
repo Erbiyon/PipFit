@@ -27,6 +27,8 @@ pub enum HotkeyAction {
     ClickThrough,
     OpenClipboardUrl,
     PlayPause,
+    SeekBackward,
+    SeekForward,
     Mute,
     VolumeUp,
     VolumeDown,
@@ -112,6 +114,16 @@ pub fn execute_action<R: Runtime>(app: &AppHandle<R>, action: HotkeyAction) {
             }
         }
         HotkeyAction::PlayPause => audio::toggle_play_pause(),
+        HotkeyAction::SeekBackward => {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                controls::seek_relative_10s(&window, false);
+            }
+        }
+        HotkeyAction::SeekForward => {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                controls::seek_relative_10s(&window, true);
+            }
+        }
         HotkeyAction::Mute => {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 controls::toggle_mute(&window);
@@ -306,6 +318,8 @@ fn parse_bindings(cfg: &HotkeyBindings) -> Vec<(Shortcut, HotkeyAction, &str)> {
             HotkeyAction::OpenClipboardUrl,
         ),
         (cfg.play_pause.as_str(), HotkeyAction::PlayPause),
+        (cfg.seek_backward.as_str(), HotkeyAction::SeekBackward),
+        (cfg.seek_forward.as_str(), HotkeyAction::SeekForward),
         (cfg.mute.as_str(), HotkeyAction::Mute),
         (cfg.volume_up.as_str(), HotkeyAction::VolumeUp),
         (cfg.volume_down.as_str(), HotkeyAction::VolumeDown),
@@ -338,6 +352,6 @@ mod tests {
     fn default_hotkeys_all_parse_cleanly() {
         let defaults = HotkeyBindings::default();
         let parsed = parse_bindings(&defaults);
-        assert_eq!(parsed.len(), 12, "all 12 default hotkeys must parse");
+        assert_eq!(parsed.len(), 14, "all 14 default hotkeys must parse");
     }
 }

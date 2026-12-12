@@ -17,6 +17,9 @@ pub enum TitleBarAction {
         anchor_x: i32,
         anchor_y: i32,
     },
+    GoBack,
+    GoForward,
+    Reload,
     ToggleGamingMode,
     ToggleAlwaysOnTop,
     ToggleCompactMode,
@@ -34,11 +37,16 @@ pub struct TitleBarStateSnapshot {
     pub compact_mode: bool,
     pub click_through: bool,
     pub maximized: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     Menu(TitleBarMenuKind),
+    NavBack,
+    NavForward,
+    NavReload,
     ToggleGaming,
     TogglePin,
     ToggleCompact,
@@ -71,6 +79,7 @@ pub struct TitleBarLayout {
     pub brand_left: i32,
     pub brand_right: i32,
     pub zones: Vec<HitZone>,
+    pub nav_divider_x: Option<i32>,
     pub divider_x: Option<i32>,
     pub title_left: i32,
     pub title_right: i32,
@@ -144,14 +153,35 @@ pub fn compute_titlebar_layout(width: i32, height: i32, scale_factor: f64) -> Ti
     });
     right_cursor = min_left;
 
-    // Quick-toggle pills fit cleanly if there is sufficient room alongside the menu items.
+    // Browser navigation buttons (`←`, `→`, `↻`) immediately follow `Settings` when space permits.
+    let nav_btn_w = px(26.0);
+    let nav_gap = px(2.0);
+    let nav_total_w = px(12.0) + (nav_btn_w * 3) + (nav_gap * 2);
+    let mut nav_divider_x = None;
+    if right_cursor - left_cursor >= nav_total_w + px(8.0) {
+        let div_x = left_cursor + px(4.0);
+        nav_divider_x = Some(div_x);
+        left_cursor = div_x + px(8.0);
+        for target in [HitTarget::NavBack, HitTarget::NavForward, HitTarget::NavReload] {
+            zones.push(HitZone {
+                left: left_cursor,
+                top: px(4.0),
+                right: left_cursor + nav_btn_w,
+                bottom: height - px(4.0),
+                target,
+            });
+            left_cursor += nav_btn_w + nav_gap;
+        }
+    }
+
+    // Quick-toggle icon buttons fit cleanly if there is sufficient room alongside the menu items.
     let toggle_specs = [
-        (HitTarget::ToggleOverlay, 58.0),
-        (HitTarget::ToggleCompact, 64.0),
-        (HitTarget::TogglePin, 40.0),
-        (HitTarget::ToggleGaming, 48.0),
+        (HitTarget::ToggleOverlay, 28.0),
+        (HitTarget::ToggleCompact, 28.0),
+        (HitTarget::TogglePin, 28.0),
+        (HitTarget::ToggleGaming, 28.0),
     ];
-    let toggles_total_w: i32 = toggle_specs.iter().map(|&(_, lw)| px(lw) + px(4.0)).sum::<i32>() + px(14.0);
+    let toggles_total_w: i32 = toggle_specs.iter().map(|&(_, lw)| px(lw) + px(3.0)).sum::<i32>() + px(14.0);
     let min_gap = px(20.0);
 
     let mut divider_x = None;
@@ -170,7 +200,7 @@ pub fn compute_titlebar_layout(width: i32, height: i32, scale_factor: f64) -> Ti
                 bottom: height - px(4.0),
                 target,
             });
-            right_cursor = left - px(4.0);
+            right_cursor = left - px(3.0);
         }
     }
 
@@ -180,6 +210,7 @@ pub fn compute_titlebar_layout(width: i32, height: i32, scale_factor: f64) -> Ti
         brand_left,
         brand_right,
         zones,
+        nav_divider_x,
         divider_x,
         title_left: left_cursor,
         title_right: right_cursor.max(left_cursor),
@@ -197,12 +228,13 @@ mod platform {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-        CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
-        InvalidateRect, LineTo, MoveToEx, Polygon, Rectangle, RoundRect, SelectObject, SetBkMode,
-        SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-        DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_MEDIUM,
-        FW_SEMIBOLD, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+        Arc, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
+        CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
+        GetStockObject, InvalidateRect, LineTo, MoveToEx, Polygon, Rectangle, RoundRect,
+        SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+        DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER,
+        FF_DONTCARE, FW_MEDIUM, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+        PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -594,6 +626,17 @@ mod platform {
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                     match hit_test(&layout, x, y) {
+                        HitTarget::NavBack => {
+                            if data.state.can_go_back {
+                                (data.callback)(TitleBarAction::GoBack);
+                            }
+                        }
+                        HitTarget::NavForward => {
+                            if data.state.can_go_forward {
+                                (data.callback)(TitleBarAction::GoForward);
+                            }
+                        }
+                        HitTarget::NavReload => (data.callback)(TitleBarAction::Reload),
                         HitTarget::ToggleGaming => (data.callback)(TitleBarAction::ToggleGamingMode),
                         HitTarget::TogglePin => (data.callback)(TitleBarAction::ToggleAlwaysOnTop),
                         HitTarget::ToggleCompact => {
@@ -627,6 +670,22 @@ mod platform {
         HitTarget::DragCaption
     }
 
+    fn hover_caption_label(
+        hover: Option<HitTarget>,
+        state: TitleBarStateSnapshot,
+    ) -> Option<&'static str> {
+        match hover? {
+            HitTarget::ToggleGaming => Some("Gaming Mode"),
+            HitTarget::TogglePin => Some("Always on Top"),
+            HitTarget::ToggleCompact => Some("Borderless Compact"),
+            HitTarget::ToggleOverlay => Some("Click-Through Overlay"),
+            HitTarget::NavBack if state.can_go_back => Some("Back"),
+            HitTarget::NavForward if state.can_go_forward => Some("Forward"),
+            HitTarget::NavReload => Some("Reload"),
+            _ => None,
+        }
+    }
+
     fn encode_utf16(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
     }
@@ -656,6 +715,8 @@ mod platform {
                     compact_mode: false,
                     click_through: false,
                     maximized: false,
+                    can_go_back: false,
+                    can_go_forward: false,
                 },
                 1.0,
                 None,
@@ -675,6 +736,7 @@ mod platform {
         let brand_bg_brush = CreateSolidBrush(COLORREF(0x0044_44EF)); // #EF4444
         let hairline_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0034_2A2A)); // #2A2A34
         let icon_pen = CreatePen(PS_SOLID, 1, COLORREF(0x00E4_E0E0));
+        let disabled_icon_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0066_5A5A));
         let pill_border_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0048_3A3A));
 
         FillRect(mem_dc, &rc, bg_brush);
@@ -747,22 +809,6 @@ mod platform {
             (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
             w!("Segoe UI"),
         );
-        let font_pill = CreateFontW(
-            -((11.5 * s).round() as i32).max(10),
-            0,
-            0,
-            0,
-            FW_SEMIBOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
-        );
 
         let old_font = SelectObject(mem_dc, font_regular.into());
         SetBkMode(mem_dc, TRANSPARENT);
@@ -813,6 +859,74 @@ mod platform {
                     let mut buf = encode_utf16(label);
                     DrawTextW(mem_dc, &mut buf, &mut zrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
+                HitTarget::NavBack | HitTarget::NavForward | HitTarget::NavReload => {
+                    let enabled = match zone.target {
+                        HitTarget::NavBack => state.can_go_back,
+                        HitTarget::NavForward => state.can_go_forward,
+                        HitTarget::NavReload => true,
+                        _ => false,
+                    };
+                    if enabled && is_hovered {
+                        let _ = SelectObject(mem_dc, hover_brush.into());
+                        let _ = SelectObject(mem_dc, hairline_pen.into());
+                        let _ = RoundRect(
+                            mem_dc,
+                            zrc.left,
+                            zrc.top,
+                            zrc.right,
+                            zrc.bottom,
+                            (5.0 * s).round() as i32,
+                            (5.0 * s).round() as i32,
+                        );
+                    }
+                    let pen = if enabled { icon_pen } else { disabled_icon_pen };
+                    let _ = SelectObject(mem_dc, pen.into());
+                    let _ = SelectObject(mem_dc, GetStockObject(NULL_BRUSH));
+                    let ix = (zrc.left + zrc.right) / 2;
+                    let iy = (zrc.top + zrc.bottom) / 2;
+                    let aw = (5.0 * s).round().max(4.0) as i32;
+                    let ah = (3.5 * s).round().max(3.0) as i32;
+
+                    match zone.target {
+                        HitTarget::NavBack => {
+                            let _ = MoveToEx(mem_dc, ix - aw, iy, None);
+                            let _ = LineTo(mem_dc, ix + aw + 1, iy);
+                            let _ = MoveToEx(mem_dc, ix - aw + ah, iy - ah, None);
+                            let _ = LineTo(mem_dc, ix - aw, iy);
+                            let _ = LineTo(mem_dc, ix - aw + ah + 1, iy + ah + 1);
+                        }
+                        HitTarget::NavForward => {
+                            let _ = MoveToEx(mem_dc, ix - aw, iy, None);
+                            let _ = LineTo(mem_dc, ix + aw + 1, iy);
+                            let _ = MoveToEx(mem_dc, ix + aw - ah, iy - ah, None);
+                            let _ = LineTo(mem_dc, ix + aw, iy);
+                            let _ = LineTo(mem_dc, ix + aw - ah - 1, iy + ah + 1);
+                        }
+                        HitTarget::NavReload => {
+                            let r = (5.0 * s).round().max(4.0) as i32;
+                            let d = (r * 7) / 10;
+                            let tip_x = ix + d;
+                            let tip_y = iy - d;
+                            let _ = Arc(
+                                mem_dc,
+                                ix - r,
+                                iy - r,
+                                ix + r + 1,
+                                iy + r + 1,
+                                tip_x,
+                                tip_y,
+                                ix + r,
+                                iy + (r / 3).max(1),
+                            );
+                            let barb = (3.0 * s).round().max(2.0) as i32;
+                            let _ = MoveToEx(mem_dc, tip_x, tip_y, None);
+                            let _ = LineTo(mem_dc, tip_x - barb - 1, tip_y);
+                            let _ = MoveToEx(mem_dc, tip_x, tip_y, None);
+                            let _ = LineTo(mem_dc, tip_x, tip_y - barb - 1);
+                        }
+                        _ => {}
+                    }
+                }
                 HitTarget::ToggleGaming
                 | HitTarget::TogglePin
                 | HitTarget::ToggleCompact
@@ -839,24 +953,80 @@ mod platform {
                         (6.0 * s).round() as i32,
                         (6.0 * s).round() as i32,
                     );
-                    let label = match zone.target {
-                        HitTarget::ToggleGaming => "Game",
-                        HitTarget::TogglePin => "Pin",
-                        HitTarget::ToggleCompact => "Compact",
-                        HitTarget::ToggleOverlay => "Overlay",
-                        _ => "",
+                    let active_pen_color = if is_active || is_hovered {
+                        icon_pen
+                    } else {
+                        disabled_icon_pen
                     };
-                    let _ = SelectObject(mem_dc, font_pill.into());
-                    SetTextColor(
-                        mem_dc,
-                        COLORREF(if is_active || is_hovered {
-                            0x00FF_FFFF
-                        } else {
-                            0x00C4_B8B8
-                        }),
-                    );
-                    let mut buf = encode_utf16(label);
-                    DrawTextW(mem_dc, &mut buf, &mut zrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    let _ = SelectObject(mem_dc, active_pen_color.into());
+                    let _ = SelectObject(mem_dc, GetStockObject(NULL_BRUSH));
+                    let ix = (zrc.left + zrc.right) / 2;
+                    let iy = (zrc.top + zrc.bottom) / 2;
+
+                    match zone.target {
+                        HitTarget::ToggleGaming => {
+                            // Crisp lightning bolt icon
+                            let rw = (4.0 * s).round().max(3.0) as i32;
+                            let rh = (6.0 * s).round().max(5.0) as i32;
+                            let bolt = [
+                                POINT { x: ix + (1.0 * s).round() as i32, y: iy - rh },
+                                POINT { x: ix - rw, y: iy + (1.0 * s).round() as i32 },
+                                POINT { x: ix, y: iy + (1.0 * s).round() as i32 },
+                                POINT { x: ix - (1.0 * s).round() as i32, y: iy + rh },
+                                POINT { x: ix + rw, y: iy - (1.0 * s).round() as i32 },
+                                POINT { x: ix, y: iy - (1.0 * s).round() as i32 },
+                            ];
+                            let _ = Polygon(mem_dc, &bolt);
+                        }
+                        HitTarget::TogglePin => {
+                            // Pushpin icon
+                            let cap = (3.5 * s).round().max(3.0) as i32;
+                            let flare = (4.5 * s).round().max(4.0) as i32;
+                            let top_y = iy - (5.0 * s).round().max(4.0) as i32;
+                            let collar_y = iy + (1.0 * s).round() as i32;
+                            let tip_y = iy + (6.0 * s).round().max(5.0) as i32;
+                            let _ = MoveToEx(mem_dc, ix - cap, top_y, None);
+                            let _ = LineTo(mem_dc, ix + cap + 1, top_y);
+                            let _ = MoveToEx(mem_dc, ix - (2.0 * s).round() as i32, top_y, None);
+                            let _ = LineTo(mem_dc, ix - (2.0 * s).round() as i32, collar_y);
+                            let _ = MoveToEx(mem_dc, ix + (2.0 * s).round() as i32, top_y, None);
+                            let _ = LineTo(mem_dc, ix + (2.0 * s).round() as i32, collar_y);
+                            let _ = MoveToEx(mem_dc, ix - flare, collar_y, None);
+                            let _ = LineTo(mem_dc, ix + flare + 1, collar_y);
+                            let _ = MoveToEx(mem_dc, ix, collar_y, None);
+                            let _ = LineTo(mem_dc, ix, tip_y + 1);
+                        }
+                        HitTarget::ToggleCompact => {
+                            // Picture-in-Picture / Compact video frame icon
+                            let aw = (6.0 * s).round().max(5.0) as i32;
+                            let ah = (4.5 * s).round().max(4.0) as i32;
+                            let _ = Rectangle(mem_dc, ix - aw, iy - ah, ix + aw + 1, iy + ah + 1);
+                            let pip_brush = CreateSolidBrush(COLORREF(if is_active || is_hovered {
+                                0x00E4_E0E0
+                            } else {
+                                0x0088_7C7C
+                            }));
+                            let _ = SelectObject(mem_dc, pip_brush.into());
+                            let _ = Rectangle(mem_dc, ix, iy, ix + aw - 1, iy + ah - 1);
+                            let _ = SelectObject(mem_dc, GetStockObject(NULL_BRUSH));
+                            let _ = DeleteObject(pip_brush.into());
+                        }
+                        HitTarget::ToggleOverlay => {
+                            // Overlapping ghost layers icon (Click-Through Overlay)
+                            let r = (5.5 * s).round().max(4.0) as i32;
+                            let off = (2.0 * s).round().max(2.0) as i32;
+                            let _ = Rectangle(mem_dc, ix - r, iy - r, ix + r - off, iy + r - off);
+                            let _ = SelectObject(mem_dc, fill_brush.into());
+                            let _ = Rectangle(
+                                mem_dc,
+                                ix - r + off + 1,
+                                iy - r + off + 1,
+                                ix + r + 1,
+                                iy + r + 1,
+                            );
+                        }
+                        _ => {}
+                    }
                 }
                 HitTarget::Minimize | HitTarget::MaxRestore | HitTarget::Close => {
                     if is_hovered {
@@ -912,6 +1082,13 @@ mod platform {
             }
         }
 
+        // Divider between menus and browser navigation icons
+        if let Some(ndx) = layout.nav_divider_x {
+            let _ = SelectObject(mem_dc, hairline_pen.into());
+            let _ = MoveToEx(mem_dc, ndx, (7.0 * s).round() as i32, None);
+            let _ = LineTo(mem_dc, ndx, h - (7.0 * s).round() as i32);
+        }
+
         // Divider between quick toggles and window controls
         if let Some(dx) = layout.divider_x {
             let _ = SelectObject(mem_dc, hairline_pen.into());
@@ -919,13 +1096,13 @@ mod platform {
             let _ = LineTo(mem_dc, dx, h - (7.0 * s).round() as i32);
         }
 
-        // Center title text
+        // Center title text (or instant icon hover hint)
         if layout.title_right - layout.title_left > (60.0 * s) as i32 {
-            let title = if state.gaming_mode {
+            let title = hover_caption_label(hover, state).unwrap_or(if state.gaming_mode {
                 "PipFit — Gaming Mode"
             } else {
                 "PipFit"
-            };
+            });
             let _ = SelectObject(mem_dc, font_regular.into());
             SetTextColor(mem_dc, COLORREF(0x00A8_9E9E));
             let mut title_rc = RECT {
@@ -955,7 +1132,6 @@ mod platform {
         let _ = SelectObject(mem_dc, old_brush);
         let _ = SelectObject(mem_dc, old_bmp);
         let _ = DeleteObject(font_regular.into());
-        let _ = DeleteObject(font_pill.into());
         let _ = DeleteObject(bg_brush.into());
         let _ = DeleteObject(hover_brush.into());
         let _ = DeleteObject(pill_active_brush.into());
@@ -964,6 +1140,7 @@ mod platform {
         let _ = DeleteObject(brand_bg_brush.into());
         let _ = DeleteObject(hairline_pen.into());
         let _ = DeleteObject(icon_pen.into());
+        let _ = DeleteObject(disabled_icon_pen.into());
         let _ = DeleteObject(pill_border_pen.into());
         let _ = DeleteObject(mem_bmp.into());
         let _ = DeleteDC(mem_dc);
@@ -1063,11 +1240,15 @@ mod tests {
     #[test]
     fn normal_width_layout_has_non_overlapping_menus_toggles_and_window_controls() {
         let layout = compute_titlebar_layout(1280, 32, 1.0);
+        assert!(layout.nav_divider_x.is_some());
         assert!(layout.divider_x.is_some());
         assert!(layout
             .zones
             .iter()
             .any(|z| z.target == HitTarget::Menu(TitleBarMenuKind::Settings)));
+        assert!(layout.zones.iter().any(|z| z.target == HitTarget::NavBack));
+        assert!(layout.zones.iter().any(|z| z.target == HitTarget::NavForward));
+        assert!(layout.zones.iter().any(|z| z.target == HitTarget::NavReload));
         assert!(layout.zones.iter().any(|z| z.target == HitTarget::ToggleGaming));
         assert!(layout.zones.iter().any(|z| z.target == HitTarget::Close));
         assert!(layout.title_right > layout.title_left);
@@ -1082,8 +1263,10 @@ mod tests {
 
     #[test]
     fn narrow_width_hides_quick_toggles_without_collision() {
-        let layout = compute_titlebar_layout(420, 32, 1.0);
+        let layout = compute_titlebar_layout(360, 32, 1.0);
+        assert!(layout.nav_divider_x.is_none());
         assert!(layout.divider_x.is_none());
+        assert!(!layout.zones.iter().any(|z| z.target == HitTarget::NavBack));
         assert!(!layout.zones.iter().any(|z| z.target == HitTarget::ToggleGaming));
         assert!(layout
             .zones

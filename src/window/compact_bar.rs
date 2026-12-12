@@ -2,8 +2,18 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use crate::window::monitor::MonitorRect;
 
-pub const COMPACT_BAR_LOGICAL_WIDTH: f64 = 176.0;
-pub const COMPACT_BAR_LOGICAL_HEIGHT: f64 = 24.0;
+pub const COMPACT_BAR_LOGICAL_WIDTH: f64 = 96.0;
+pub const COMPACT_BAR_LOGICAL_HEIGHT: f64 = 28.0;
+pub const COMPACT_BAR_IDLE_ALPHA: u8 = 72;
+pub const COMPACT_BAR_OVERLAY_IDLE_ALPHA: u8 = 120;
+pub const COMPACT_BAR_HOVER_ALPHA: u8 = 240;
+
+pub const fn idle_alpha_for_mode(mode: CompactBarMode) -> u8 {
+    match mode {
+        CompactBarMode::Compact => COMPACT_BAR_IDLE_ALPHA,
+        CompactBarMode::ClickThrough => COMPACT_BAR_OVERLAY_IDLE_ALPHA,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactBarMode {
@@ -33,11 +43,10 @@ pub struct BarRect {
     pub height: i32,
 }
 
-/// Computes the physical-pixel placement of the Compact Mode floating handle.
+/// Computes the physical-pixel placement of the PiP-style floating icon pill.
 ///
-/// Places the pill flush above the top-right corner of the compact window when space allows;
-/// if the window sits near the top of the monitor work area, tucks the pill inside the
-/// top-right corner so it never clips off-screen.
+/// Always tucks cleanly inside the top-right corner of the video window with inset padding
+/// so the compact/overlay window keeps an uncluttered silhouette without protruding outside.
 pub fn compute_compact_bar_rect(
     win_left: i32,
     win_top: i32,
@@ -48,33 +57,23 @@ pub fn compute_compact_bar_rect(
 ) -> BarRect {
     let win_w = (win_right - win_left).max(bar_width);
     let clamped_w = bar_width.min(win_w);
+    let pad = (bar_height / 3).max(6);
 
-    let above_y = win_top - bar_height;
-    let fits_above = match work_area {
-        Some(work) => above_y >= work.y,
-        None => above_y >= 0,
-    };
+    let mut x = (win_right - clamped_w - pad).max(win_left + 4);
+    let mut y = win_top + pad;
 
-    if fits_above {
-        let mut x = win_right - clamped_w;
-        if let Some(work) = work_area {
-            let max_x = (work.right() as i32 - clamped_w).max(work.x);
-            x = x.clamp(work.x, max_x);
-        }
-        BarRect {
-            x,
-            y: above_y,
-            width: clamped_w,
-            height: bar_height,
-        }
-    } else {
-        let pad = (bar_height / 4).max(4);
-        BarRect {
-            x: (win_right - clamped_w - pad).max(win_left + pad),
-            y: win_top + pad,
-            width: clamped_w,
-            height: bar_height,
-        }
+    if let Some(work) = work_area {
+        let max_x = (work.right() as i32 - clamped_w - 4).max(work.x);
+        let max_y = (work.bottom() as i32 - bar_height - 4).max(work.y);
+        x = x.clamp(work.x, max_x);
+        y = y.clamp(work.y, max_y);
+    }
+
+    BarRect {
+        x,
+        y,
+        width: clamped_w,
+        height: bar_height,
     }
 }
 
@@ -87,12 +86,10 @@ mod platform {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-        FillRect, GetMonitorInfoW, InvalidateRect, LineTo, MonitorFromWindow, MoveToEx,
-        SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-        DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE,
-        FW_MEDIUM, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-        PS_SOLID, TRANSPARENT,
+        BeginPaint, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
+        FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, LineTo, MonitorFromWindow,
+        MoveToEx, Rectangle, RoundRect, SelectObject, SetWindowRgn, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -100,16 +97,18 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowRect,
-        LoadCursorW, RegisterClassExW, SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST,
-        IDC_ARROW, IDC_SIZEALL, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY,
-        WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCLBUTTONDOWN,
-        WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        LoadCursorW, RegisterClassExW, SendMessageW, SetCursor, SetLayeredWindowAttributes,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HTCAPTION,
+        HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, LWA_ALPHA, SWP_NOACTIVATE, SW_HIDE,
+        SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_NCCREATE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use super::{
-        compute_compact_bar_rect, zone2_action, CompactBarAction, CompactBarMode,
-        COMPACT_BAR_LOGICAL_HEIGHT, COMPACT_BAR_LOGICAL_WIDTH,
+        compute_compact_bar_rect, idle_alpha_for_mode, zone2_action, CompactBarAction,
+        CompactBarMode, COMPACT_BAR_HOVER_ALPHA, COMPACT_BAR_LOGICAL_HEIGHT,
+        COMPACT_BAR_LOGICAL_WIDTH,
     };
     use crate::window::monitor::MonitorRect;
 
@@ -124,6 +123,8 @@ mod platform {
         mode: CompactBarMode,
         hover_zone: Option<u8>,
         tracking_leave: bool,
+        scale_factor: f64,
+        last_region_size: (i32, i32),
         callback: ActionCallback,
     }
 
@@ -131,8 +132,8 @@ mod platform {
         if width <= 0 {
             return 1;
         }
-        let z1 = (width * 30) / 100;
-        let z2 = (width * 65) / 100;
+        let z1 = width / 3;
+        let z2 = (width * 2) / 3;
         if x < z1 {
             0
         } else if x < z2 {
@@ -168,6 +169,8 @@ mod platform {
             mode,
             hover_zone: None,
             tracking_leave: false,
+            scale_factor: 1.0,
+            last_region_size: (0, 0),
             callback,
         });
         let raw_ptr = Box::into_raw(boxed);
@@ -176,14 +179,14 @@ mod platform {
         // succeeds; otherwise we reclaim and drop it immediately.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 CLASS_NAME,
                 w!("PipFit Compact Bar"),
                 WS_POPUP,
                 0,
                 0,
-                176,
-                24,
+                96,
+                28,
                 Some(owner_hwnd),
                 None,
                 Some(hinstance.into()),
@@ -192,7 +195,17 @@ mod platform {
         };
 
         match hwnd {
-            Ok(h) if !h.0.is_null() => Some(h),
+            Ok(h) if !h.0.is_null() => {
+                unsafe {
+                    let _ = SetLayeredWindowAttributes(
+                        h,
+                        COLORREF(0),
+                        idle_alpha_for_mode(mode),
+                        LWA_ALPHA,
+                    );
+                }
+                Some(h)
+            }
             _ => {
                 unsafe { drop(Box::from_raw(raw_ptr)) };
                 None
@@ -220,15 +233,30 @@ mod platform {
             return;
         }
 
+        let scale = scale_factor.clamp(1.0, 4.0);
+        let mut is_hovered = false;
         unsafe {
             let ptr = GetWindowLongPtrW(bar_hwnd, GWLP_USERDATA) as *mut BarWindowData;
             if !ptr.is_null() {
                 (*ptr).mode = mode;
+                (*ptr).scale_factor = scale;
+                is_hovered = (*ptr).hover_zone.is_some();
             }
         }
 
         if !visible {
             unsafe {
+                let ptr = GetWindowLongPtrW(bar_hwnd, GWLP_USERDATA) as *mut BarWindowData;
+                if !ptr.is_null() {
+                    (*ptr).hover_zone = None;
+                    (*ptr).tracking_leave = false;
+                }
+                let _ = SetLayeredWindowAttributes(
+                    bar_hwnd,
+                    COLORREF(0),
+                    idle_alpha_for_mode(mode),
+                    LWA_ALPHA,
+                );
                 let _ = ShowWindow(bar_hwnd, SW_HIDE);
             }
             return;
@@ -240,7 +268,6 @@ mod platform {
         }
 
         let work_area = monitor_work_area_for_window(owner_hwnd);
-        let scale = scale_factor.clamp(1.0, 4.0);
         let bar_w = (COMPACT_BAR_LOGICAL_WIDTH * scale).round() as i32;
         let bar_h = (COMPACT_BAR_LOGICAL_HEIGHT * scale).round() as i32;
 
@@ -269,6 +296,24 @@ mod platform {
                 target.height,
                 SWP_NOACTIVATE,
             );
+            let ptr = GetWindowLongPtrW(bar_hwnd, GWLP_USERDATA) as *mut BarWindowData;
+            if !ptr.is_null() && (*ptr).last_region_size != (target.width, target.height) {
+                let radius = target.height.min((16.0 * scale).round() as i32);
+                let rgn = CreateRoundRectRgn(0, 0, target.width + 1, target.height + 1, radius, radius);
+                if SetWindowRgn(bar_hwnd, Some(rgn), true) == 0 {
+                    let _ = DeleteObject(rgn.into());
+                } else {
+                    (*ptr).last_region_size = (target.width, target.height);
+                }
+            }
+            if !is_hovered {
+                let _ = SetLayeredWindowAttributes(
+                    bar_hwnd,
+                    COLORREF(0),
+                    idle_alpha_for_mode(mode),
+                    LWA_ALPHA,
+                );
+            }
             let _ = ShowWindow(bar_hwnd, SW_SHOWNOACTIVATE);
             let _ = InvalidateRect(Some(bar_hwnd), None, false);
         }
@@ -342,6 +387,7 @@ mod platform {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BarWindowData;
                 if !ptr.is_null() {
                     let data = &mut *ptr;
+                    let was_idle = data.hover_zone.is_none();
                     if !data.tracking_leave {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -357,6 +403,14 @@ mod platform {
                     let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
                     let x = (lparam.0 & 0xFFFF) as i16 as i32;
                     let zone = zone_at_x(x, rc.right);
+                    if was_idle {
+                        let _ = SetLayeredWindowAttributes(
+                            hwnd,
+                            COLORREF(0),
+                            COMPACT_BAR_HOVER_ALPHA,
+                            LWA_ALPHA,
+                        );
+                    }
                     if data.hover_zone != Some(zone) {
                         data.hover_zone = Some(zone);
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -369,6 +423,12 @@ mod platform {
                 if !ptr.is_null() {
                     let data = &mut *ptr;
                     data.tracking_leave = false;
+                    let _ = SetLayeredWindowAttributes(
+                        hwnd,
+                        COLORREF(0),
+                        idle_alpha_for_mode(data.mode),
+                        LWA_ALPHA,
+                    );
                     if data.hover_zone.is_some() {
                         data.hover_zone = None;
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -432,24 +492,27 @@ mod platform {
         let h = rc.bottom.max(1);
 
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const BarWindowData;
-        let (hover_zone, mode) = if !ptr.is_null() {
-            ((*ptr).hover_zone, (*ptr).mode)
+        let (hover_zone, mode, scale) = if !ptr.is_null() {
+            ((*ptr).hover_zone, (*ptr).mode, (*ptr).scale_factor.clamp(1.0, 4.0))
         } else {
-            (None, CompactBarMode::Compact)
+            (None, CompactBarMode::Compact, 1.0)
         };
 
-        // Background (#18181D) and border (#3A3A46)
-        let bg_brush = CreateSolidBrush(COLORREF(0x001D_1818));
+        // Dark translucent-feeling pill (#141418) + crisp border (#483A3A)
+        let bg_brush = CreateSolidBrush(COLORREF(0x0018_1414));
         let hover_brush = CreateSolidBrush(COLORREF(0x0038_2C2C));
-        let exit_hover_brush = CreateSolidBrush(COLORREF(0x003C_2858));
+        let exit_hover_brush = CreateSolidBrush(COLORREF(0x004A_3228));
         let unlock_bg_brush = CreateSolidBrush(COLORREF(0x0028_224A));
-        let unlock_hover_brush = CreateSolidBrush(COLORREF(0x0036_2C6E));
-        let border_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0046_3A3A));
+        let unlock_hover_brush = CreateSolidBrush(COLORREF(0x003C_307A));
+        let border_pen = CreatePen(PS_SOLID, 1, COLORREF(0x004C_3E3E));
+        let divider_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0034_2A2A));
+        let icon_pen = CreatePen(PS_SOLID, 1, COLORREF(0x00F4_F0F0));
+        let icon_fill_brush = CreateSolidBrush(COLORREF(0x00F4_F0F0));
 
         FillRect(hdc, &rc, bg_brush);
 
-        let z1 = (w * 30) / 100;
-        let z2 = (w * 65) / 100;
+        let z1 = w / 3;
+        let z2 = (w * 2) / 3;
         let zones = [
             RECT {
                 left: 1,
@@ -487,78 +550,104 @@ mod platform {
             }
         }
 
-        // Draw crisp border & dividers
+        // Rounded outer outline + subtle internal dividers
         let old_pen = SelectObject(hdc, border_pen.into());
-        let _ = MoveToEx(hdc, 0, 0, None);
-        let _ = LineTo(hdc, w - 1, 0);
-        let _ = LineTo(hdc, w - 1, h - 1);
-        let _ = LineTo(hdc, 0, h - 1);
-        let _ = LineTo(hdc, 0, 0);
-        let _ = MoveToEx(hdc, z1, 3, None);
-        let _ = LineTo(hdc, z1, h - 3);
-        let _ = MoveToEx(hdc, z2, 3, None);
-        let _ = LineTo(hdc, z2, h - 3);
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        let radius = h.min((16.0 * scale).round() as i32);
+        let _ = RoundRect(hdc, 0, 0, w, h, radius, radius);
+        let _ = SelectObject(hdc, divider_pen.into());
+        let pad_div = (5.0 * scale).round() as i32;
+        let _ = MoveToEx(hdc, z1, pad_div, None);
+        let _ = LineTo(hdc, z1, h - pad_div);
+        let _ = MoveToEx(hdc, z2, pad_div, None);
+        let _ = LineTo(hdc, z2, h - pad_div);
 
-        // Draw zone labels
-        let font_height = -((h as f32 * 0.54).round() as i32).max(11);
-        let font = CreateFontW(
-            font_height,
-            0,
-            0,
-            0,
-            FW_MEDIUM.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
-        );
-        let old_font = SelectObject(hdc, font.into());
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, COLORREF(0x00F7_F2F2));
+        let _ = SelectObject(hdc, icon_pen.into());
+        let _ = SelectObject(hdc, GetStockObject(NULL_BRUSH));
 
-        let zone2_label: &[u16] = match mode {
-            CompactBarMode::Compact => &[
-                b'N' as u16,
-                b'o' as u16,
-                b'r' as u16,
-                b'm' as u16,
-                b'a' as u16,
-                b'l' as u16,
-            ],
-            CompactBarMode::ClickThrough => &[
-                b'U' as u16,
-                b'n' as u16,
-                b'l' as u16,
-                b'o' as u16,
-                b'c' as u16,
-                b'k' as u16,
-            ],
-        };
+        for (idx, zrc) in zones.iter().enumerate() {
+            let ix = (zrc.left + zrc.right) / 2;
+            let iy = (zrc.top + zrc.bottom) / 2;
 
-        let labels: [&[u16]; 3] = [
-            &[b'M' as u16, b'o' as u16, b'v' as u16, b'e' as u16],
-            &[b'M' as u16, b'e' as u16, b'n' as u16, b'u' as u16],
-            zone2_label,
-        ];
-
-        for (idx, mut zrc) in zones.into_iter().enumerate() {
-            let mut buf: Vec<u16> = labels[idx].to_vec();
-            DrawTextW(
-                hdc,
-                &mut buf,
-                &mut zrc,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
+            match idx {
+                0 => {
+                    // 4-way Move icon
+                    let r = (5.0 * scale).round().max(4.0) as i32;
+                    let b = (2.0 * scale).round().max(2.0) as i32;
+                    let _ = MoveToEx(hdc, ix - r, iy, None);
+                    let _ = LineTo(hdc, ix + r + 1, iy);
+                    let _ = MoveToEx(hdc, ix, iy - r, None);
+                    let _ = LineTo(hdc, ix, iy + r + 1);
+                    // Left arrow
+                    let _ = MoveToEx(hdc, ix - r + b, iy - b, None);
+                    let _ = LineTo(hdc, ix - r, iy);
+                    let _ = LineTo(hdc, ix - r + b + 1, iy + b + 1);
+                    // Right arrow
+                    let _ = MoveToEx(hdc, ix + r - b, iy - b, None);
+                    let _ = LineTo(hdc, ix + r, iy);
+                    let _ = LineTo(hdc, ix + r - b - 1, iy + b + 1);
+                    // Up arrow
+                    let _ = MoveToEx(hdc, ix - b, iy - r + b, None);
+                    let _ = LineTo(hdc, ix, iy - r);
+                    let _ = LineTo(hdc, ix + b + 1, iy - r + b + 1);
+                    // Down arrow
+                    let _ = MoveToEx(hdc, ix - b, iy + r - b, None);
+                    let _ = LineTo(hdc, ix, iy + r);
+                    let _ = LineTo(hdc, ix + b + 1, iy + r - b - 1);
+                }
+                1 => {
+                    // 3-bar Menu icon
+                    let hw = (5.0 * scale).round().max(4.0) as i32;
+                    let dy = (3.5 * scale).round().max(3.0) as i32;
+                    for y_off in [-dy, 0, dy] {
+                        let _ = MoveToEx(hdc, ix - hw, iy + y_off, None);
+                        let _ = LineTo(hdc, ix + hw + 1, iy + y_off);
+                    }
+                }
+                2 => match mode {
+                    CompactBarMode::Compact => {
+                        // PiP-Return / Expand back to Normal Mode icon (outer box + inset pip + arrow)
+                        let aw = (6.0 * scale).round().max(5.0) as i32;
+                        let ah = (4.5 * scale).round().max(4.0) as i32;
+                        let _ = Rectangle(hdc, ix - aw, iy - ah, ix + aw + 1, iy + ah + 1);
+                        let _ = SelectObject(hdc, icon_fill_brush.into());
+                        let _ = Rectangle(hdc, ix - aw + 2, iy - ah + 2, ix, iy);
+                        let _ = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                        let ax = ix + 1;
+                        let ay = iy + 1;
+                        let bx = ix + aw - 2;
+                        let by = iy + ah - 1;
+                        let _ = MoveToEx(hdc, ax, ay, None);
+                        let _ = LineTo(hdc, bx + 1, by + 1);
+                        let _ = MoveToEx(hdc, bx - 2, by, None);
+                        let _ = LineTo(hdc, bx, by);
+                        let _ = LineTo(hdc, bx, by - 3);
+                    }
+                    CompactBarMode::ClickThrough => {
+                        // Open Padlock icon (Unlock)
+                        let bw = (4.5 * scale).round().max(4.0) as i32;
+                        let bh = (3.5 * scale).round().max(3.0) as i32;
+                        let _ = SelectObject(hdc, icon_fill_brush.into());
+                        let _ = Rectangle(hdc, ix - bw, iy - 1, ix + bw + 1, iy + bh + 2);
+                        let _ = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                        let sw = (bw - 1).max(2);
+                        let sh = (4.0 * scale).round().max(3.0) as i32;
+                        // Open shackle lifted on right side
+                        let _ = MoveToEx(hdc, ix - sw, iy - 1, None);
+                        let _ = LineTo(hdc, ix - sw, iy - sh - 1);
+                        let _ = LineTo(hdc, ix + sw, iy - sh - 1);
+                        let _ = LineTo(hdc, ix + sw, iy - sh + 2);
+                    }
+                },
+                _ => {}
+            }
         }
 
-        SelectObject(hdc, old_font);
+        SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
-        let _ = DeleteObject(font.into());
+        let _ = DeleteObject(icon_fill_brush.into());
+        let _ = DeleteObject(icon_pen.into());
+        let _ = DeleteObject(divider_pen.into());
         let _ = DeleteObject(border_pen.into());
         let _ = DeleteObject(bg_brush.into());
         let _ = DeleteObject(hover_brush.into());
@@ -648,7 +737,10 @@ impl Drop for CompactBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_compact_bar_rect, zone2_action, CompactBarAction, CompactBarMode};
+    use super::{
+        compute_compact_bar_rect, idle_alpha_for_mode, zone2_action, CompactBarAction,
+        CompactBarMode, COMPACT_BAR_IDLE_ALPHA, COMPACT_BAR_OVERLAY_IDLE_ALPHA,
+    };
     use crate::window::monitor::MonitorRect;
 
     #[test]
@@ -661,32 +753,45 @@ mod tests {
     }
 
     #[test]
-    fn places_compact_bar_above_top_right_when_space_available() {
-        let work = MonitorRect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1032,
-        };
-        let rect = compute_compact_bar_rect(400, 200, 1040, 176, 24, Some(work));
-        assert_eq!(rect.x, 1040 - 176);
-        assert_eq!(rect.y, 200 - 24);
-        assert_eq!(rect.width, 176);
-        assert_eq!(rect.height, 24);
+    fn idle_alpha_uses_subtle_opacity_and_higher_visibility_for_unlock() {
+        assert_eq!(idle_alpha_for_mode(CompactBarMode::Compact), COMPACT_BAR_IDLE_ALPHA);
+        assert_eq!(
+            idle_alpha_for_mode(CompactBarMode::ClickThrough),
+            COMPACT_BAR_OVERLAY_IDLE_ALPHA
+        );
+        assert!(
+            idle_alpha_for_mode(CompactBarMode::ClickThrough)
+                > idle_alpha_for_mode(CompactBarMode::Compact)
+        );
     }
 
     #[test]
-    fn tucks_compact_bar_inside_top_right_when_window_at_top_edge() {
+    fn places_compact_bar_inside_top_right_corner_of_video() {
         let work = MonitorRect {
             x: 0,
             y: 0,
             width: 1920,
             height: 1032,
         };
-        let rect = compute_compact_bar_rect(400, 0, 1040, 176, 24, Some(work));
-        assert_eq!(rect.x, 1040 - 176 - 6);
-        assert_eq!(rect.y, 6);
-        assert_eq!(rect.width, 176);
-        assert_eq!(rect.height, 24);
+        let rect = compute_compact_bar_rect(400, 200, 1040, 96, 28, Some(work));
+        assert_eq!(rect.x, 1040 - 96 - 9);
+        assert_eq!(rect.y, 200 + 9);
+        assert_eq!(rect.width, 96);
+        assert_eq!(rect.height, 28);
+    }
+
+    #[test]
+    fn clamps_compact_bar_inside_top_right_at_monitor_top_edge() {
+        let work = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        let rect = compute_compact_bar_rect(400, 0, 1040, 96, 28, Some(work));
+        assert_eq!(rect.x, 1040 - 96 - 9);
+        assert_eq!(rect.y, 9);
+        assert_eq!(rect.width, 96);
+        assert_eq!(rect.height, 28);
     }
 }

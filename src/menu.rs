@@ -10,20 +10,32 @@ use crate::settings::{
     matching_compact_preset, nearest_opacity_preset, SettingsController, COMPACT_SIZE_PRESETS,
     OPACITY_PRESETS,
 };
-use crate::state::AppState;
-use crate::webview::controls::{query_media_status, MediaStatusSnapshot};
+use crate::state::{AppState, Bookmark};
+use crate::webview::controls::{
+    navigate_to_youtube_url, query_current_page_info, query_media_status, MediaStatusSnapshot,
+};
 use crate::webview::MAIN_WINDOW_LABEL;
+use crate::window::monitor::SnapCorner;
 use crate::window::titlebar::TitleBarMenuKind;
 use crate::window::WindowController;
 
 pub const KEY_SHOW_FOCUS: &str = "show-focus";
 pub const KEY_OPEN_CLIPBOARD: &str = "open-clipboard";
+pub const KEY_BOOKMARK_ADD: &str = "bookmark-add";
+pub const KEY_BOOKMARK_REMOVE: &str = "bookmark-remove";
+pub const KEY_BOOKMARK_MANAGE: &str = "bookmark-manage";
 pub const KEY_GAMING_MODE: &str = "gaming-mode";
 pub const KEY_ALWAYS_ON_TOP: &str = "always-on-top";
 pub const KEY_COMPACT_MODE: &str = "compact-mode";
 pub const KEY_CLICK_THROUGH: &str = "click-through";
+pub const KEY_SNAP_TOP_LEFT: &str = "snap-tl";
+pub const KEY_SNAP_TOP_RIGHT: &str = "snap-tr";
+pub const KEY_SNAP_BOTTOM_LEFT: &str = "snap-bl";
+pub const KEY_SNAP_BOTTOM_RIGHT: &str = "snap-br";
 pub const KEY_RESET_POSITION: &str = "reset-position";
 pub const KEY_PLAY_PAUSE: &str = "play-pause";
+pub const KEY_SEEK_BACK: &str = "seek-back";
+pub const KEY_SEEK_FORWARD: &str = "seek-forward";
 pub const KEY_MUTE: &str = "mute";
 pub const KEY_VOL_UP: &str = "vol-up";
 pub const KEY_VOL_DOWN: &str = "vol-down";
@@ -59,6 +71,7 @@ struct MenuSyncLists<R: Runtime> {
     muted: Vec<CheckMenuItem<R>>,
     opacity_items: Vec<(u8, CheckMenuItem<R>)>,
     compact_preset_items: Vec<(u32, u32, CheckMenuItem<R>)>,
+    bookmarks_submenus: Vec<(String, Submenu<R>)>,
 }
 
 impl<R: Runtime> Default for MenuSyncLists<R> {
@@ -73,6 +86,7 @@ impl<R: Runtime> Default for MenuSyncLists<R> {
             muted: Vec::new(),
             opacity_items: Vec::new(),
             compact_preset_items: Vec::new(),
+            bookmarks_submenus: Vec::new(),
         }
     }
 }
@@ -222,6 +236,26 @@ impl<R: Runtime> MenuSyncHandles<R> {
             }
         }
     }
+
+    pub fn register_bookmarks_submenu(&self, prefix: &str, submenu: Submenu<R>) {
+        if let Ok(mut guard) = self.lists.lock() {
+            guard.bookmarks_submenus.push((prefix.to_owned(), submenu));
+        }
+    }
+
+    pub fn sync_bookmarks(&self, app: &AppHandle<R>, bookmarks: &[Bookmark]) {
+        let registered: Vec<(String, Submenu<R>)> = self
+            .lists
+            .lock()
+            .map(|g| g.bookmarks_submenus.clone())
+            .unwrap_or_default();
+        for (prefix, submenu) in registered {
+            while let Ok(Some(_)) = submenu.remove_at(0) {}
+            if let Err(err) = populate_bookmarks_items(app, &prefix, bookmarks, None, &submenu) {
+                warn!(error = %err, "failed to refresh tray bookmarks submenu");
+            }
+        }
+    }
 }
 
 trait MenuContainer<R: Runtime> {
@@ -367,6 +401,20 @@ fn populate_media_items<R: Runtime, C: MenuContainer<R>>(
         media.is_playing,
         None::<&str>,
     )?;
+    let seek_back_item = MenuItem::with_id(
+        app,
+        scoped_id(prefix, KEY_SEEK_BACK),
+        format!("Seek -10s ({})", hk.seek_backward),
+        true,
+        None::<&str>,
+    )?;
+    let seek_forward_item = MenuItem::with_id(
+        app,
+        scoped_id(prefix, KEY_SEEK_FORWARD),
+        format!("Seek +10s ({})", hk.seek_forward),
+        true,
+        None::<&str>,
+    )?;
     let mute_item = CheckMenuItem::with_id(
         app,
         scoped_id(prefix, KEY_MUTE),
@@ -429,6 +477,8 @@ fn populate_media_items<R: Runtime, C: MenuContainer<R>>(
 
     for item in [
         &play_pause_item as &dyn IsMenuItem<R>,
+        &seek_back_item,
+        &seek_forward_item,
         &mute_item,
         &vol_up_item,
         &vol_down_item,
@@ -441,6 +491,115 @@ fn populate_media_items<R: Runtime, C: MenuContainer<R>>(
     }
 
     Ok(())
+}
+
+pub fn build_snap_submenu<R: Runtime>(
+    app: &AppHandle<R>,
+    prefix: &str,
+) -> Result<Submenu<R>, PipFitError> {
+    let tl = MenuItem::with_id(app, scoped_id(prefix, KEY_SNAP_TOP_LEFT), "Top-Left", true, None::<&str>)?;
+    let tr = MenuItem::with_id(app, scoped_id(prefix, KEY_SNAP_TOP_RIGHT), "Top-Right", true, None::<&str>)?;
+    let bl = MenuItem::with_id(app, scoped_id(prefix, KEY_SNAP_BOTTOM_LEFT), "Bottom-Left", true, None::<&str>)?;
+    let br = MenuItem::with_id(app, scoped_id(prefix, KEY_SNAP_BOTTOM_RIGHT), "Bottom-Right", true, None::<&str>)?;
+    Ok(Submenu::with_items(
+        app,
+        "Snap to Corner",
+        true,
+        &[&tl, &tr, &bl, &br],
+    )?)
+}
+
+fn truncate_menu_label(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        text.to_owned()
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn populate_bookmarks_items<R: Runtime>(
+    app: &AppHandle<R>,
+    prefix: &str,
+    bookmarks: &[Bookmark],
+    current_url: Option<&str>,
+    submenu: &Submenu<R>,
+) -> Result<(), PipFitError> {
+    let add_item = MenuItem::with_id(
+        app,
+        scoped_id(prefix, KEY_BOOKMARK_ADD),
+        "Bookmark Current Page",
+        true,
+        None::<&str>,
+    )?;
+    submenu.append(&add_item)?;
+
+    let is_bookmarked = current_url.is_some_and(|u| bookmarks.iter().any(|b| b.url == u));
+    if is_bookmarked {
+        let remove_item = MenuItem::with_id(
+            app,
+            scoped_id(prefix, KEY_BOOKMARK_REMOVE),
+            "Remove Current Bookmark",
+            true,
+            None::<&str>,
+        )?;
+        submenu.append(&remove_item)?;
+    }
+
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    submenu.append(&sep1)?;
+
+    if bookmarks.is_empty() {
+        let empty_item = MenuItem::with_id(
+            app,
+            scoped_id(prefix, "bm-empty"),
+            "(No bookmarks saved)",
+            false,
+            None::<&str>,
+        )?;
+        submenu.append(&empty_item)?;
+    } else {
+        for (idx, bm) in bookmarks.iter().enumerate() {
+            let label = truncate_menu_label(&bm.title, 42).replace('&', "&&");
+            let item = MenuItem::with_id(
+                app,
+                scoped_id(prefix, &format!("bm-{idx}")),
+                label,
+                true,
+                None::<&str>,
+            )?;
+            submenu.append(&item)?;
+        }
+    }
+
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let manage_item = MenuItem::with_id(
+        app,
+        scoped_id(prefix, KEY_BOOKMARK_MANAGE),
+        "Manage Bookmarks (state.json)",
+        true,
+        None::<&str>,
+    )?;
+    submenu.append(&sep2)?;
+    submenu.append(&manage_item)?;
+    Ok(())
+}
+
+pub fn build_bookmarks_submenu<R: Runtime>(
+    app: &AppHandle<R>,
+    prefix: &str,
+    bookmarks: &[Bookmark],
+    current_url: Option<&str>,
+    sync: Option<&MenuSyncHandles<R>>,
+) -> Result<Submenu<R>, PipFitError> {
+    let submenu = Submenu::new(app, "Bookmarks", true)?;
+    populate_bookmarks_items(app, prefix, bookmarks, current_url, &submenu)?;
+    if let Some(s) = sync {
+        s.register_bookmarks_submenu(prefix, submenu.clone());
+    }
+    Ok(submenu)
 }
 
 pub fn build_settings_submenu<R: Runtime>(
@@ -491,6 +650,14 @@ pub fn show_titlebar_dropdown<R: Runtime>(
                 true,
                 None::<&str>,
             )?;
+            let current_url = query_current_page_info(window).map(|(_, u)| u);
+            let bookmarks_submenu = build_bookmarks_submenu(
+                app,
+                prefix,
+                &state.bookmarks,
+                current_url.as_deref(),
+                None,
+            )?;
             let reset_pos_item = MenuItem::with_id(
                 app,
                 scoped_id(prefix, KEY_RESET_POSITION),
@@ -506,7 +673,13 @@ pub fn show_titlebar_dropdown<R: Runtime>(
                 true,
                 None::<&str>,
             )?;
-            menu.append_items(&[&open_clipboard_item, &reset_pos_item, &sep, &quit_item])?;
+            menu.append_items(&[
+                &open_clipboard_item,
+                &bookmarks_submenu,
+                &reset_pos_item,
+                &sep,
+                &quit_item,
+            ])?;
         }
         TitleBarMenuKind::View => {
             let gaming_mode_item = CheckMenuItem::with_id(
@@ -541,11 +714,15 @@ pub fn show_titlebar_dropdown<R: Runtime>(
                 is_click_through,
                 None::<&str>,
             )?;
+            let sep_view = PredefinedMenuItem::separator(app)?;
+            let snap_submenu = build_snap_submenu(app, prefix)?;
             menu.append_items(&[
                 &gaming_mode_item,
                 &always_on_top_item,
                 &compact_mode_item,
                 &click_through_item,
+                &sep_view,
+                &snap_submenu,
             ])?;
         }
         TitleBarMenuKind::Media => {
@@ -627,6 +804,15 @@ pub fn show_popup_menu<R: Runtime>(
     )?;
 
     let media = query_media_status(window);
+    let current_url = query_current_page_info(window).map(|(_, u)| u);
+    let bookmarks_submenu = build_bookmarks_submenu(
+        app,
+        prefix,
+        &state.bookmarks,
+        current_url.as_deref(),
+        None,
+    )?;
+    let snap_submenu = build_snap_submenu(app, prefix)?;
     let media_submenu =
         build_media_submenu(app, prefix, state, media, None, "Media && Navigation")?;
     let settings_submenu = build_settings_submenu(app, prefix, state, None)?;
@@ -646,11 +832,13 @@ pub fn show_popup_menu<R: Runtime>(
         app,
         &[
             &open_clipboard_item,
+            &bookmarks_submenu,
             &sep1,
             &gaming_mode_item,
             &always_on_top_item,
             &compact_mode_item,
             &click_through_item,
+            &snap_submenu,
             &reset_pos_item,
             &sep2,
             &media_submenu,
@@ -685,13 +873,62 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, menu_id: &str) {
         KEY_COMPACT_MODE => execute_action(app, HotkeyAction::CompactMode),
         KEY_CLICK_THROUGH => execute_action(app, HotkeyAction::ClickThrough),
         KEY_RESET_POSITION => execute_action(app, HotkeyAction::ResetWindowPosition),
+        KEY_SNAP_TOP_LEFT => snap_corner_from_menu(app, SnapCorner::TopLeft),
+        KEY_SNAP_TOP_RIGHT => snap_corner_from_menu(app, SnapCorner::TopRight),
+        KEY_SNAP_BOTTOM_LEFT => snap_corner_from_menu(app, SnapCorner::BottomLeft),
+        KEY_SNAP_BOTTOM_RIGHT => snap_corner_from_menu(app, SnapCorner::BottomRight),
         KEY_PLAY_PAUSE => execute_action(app, HotkeyAction::PlayPause),
+        KEY_SEEK_BACK => execute_action(app, HotkeyAction::SeekBackward),
+        KEY_SEEK_FORWARD => execute_action(app, HotkeyAction::SeekForward),
         KEY_MUTE => execute_action(app, HotkeyAction::Mute),
         KEY_VOL_UP => execute_action(app, HotkeyAction::VolumeUp),
         KEY_VOL_DOWN => execute_action(app, HotkeyAction::VolumeDown),
         KEY_BACK => execute_action(app, HotkeyAction::Back),
         KEY_FORWARD => execute_action(app, HotkeyAction::Forward),
         KEY_RELOAD => execute_action(app, HotkeyAction::Reload),
+        KEY_BOOKMARK_ADD => {
+            if let (Some(settings), Some(window)) = (
+                app.try_state::<SettingsController>(),
+                app.get_webview_window(MAIN_WINDOW_LABEL),
+            ) {
+                if let Some((title, url)) = query_current_page_info(&window) {
+                    match settings.add_or_update_bookmark(title, url) {
+                        Ok(list) => {
+                            if let Some(sync) = app.try_state::<MenuSyncHandles<R>>() {
+                                sync.sync_bookmarks(app, &list);
+                            }
+                        }
+                        Err(err) => error!(error = %err, "failed to save YouTube bookmark"),
+                    }
+                } else {
+                    warn!("active page is not a bookmarkable HTTPS YouTube URL");
+                }
+            }
+        }
+        KEY_BOOKMARK_REMOVE => {
+            if let (Some(settings), Some(window)) = (
+                app.try_state::<SettingsController>(),
+                app.get_webview_window(MAIN_WINDOW_LABEL),
+            ) {
+                if let Some((_, url)) = query_current_page_info(&window) {
+                    match settings.remove_bookmark_by_url(&url) {
+                        Ok(list) => {
+                            if let Some(sync) = app.try_state::<MenuSyncHandles<R>>() {
+                                sync.sync_bookmarks(app, &list);
+                            }
+                        }
+                        Err(err) => error!(error = %err, "failed to remove YouTube bookmark"),
+                    }
+                }
+            }
+        }
+        KEY_BOOKMARK_MANAGE | KEY_SETTINGS_EDIT_CONFIG => {
+            if let Some(settings) = app.try_state::<SettingsController>() {
+                if let Err(err) = settings.open_config_file() {
+                    error!(error = %err, "failed to open state.json");
+                }
+            }
+        }
         KEY_GLOBAL_HOTKEYS => {
             if let Some(hk_ctrl) = app.try_state::<HotkeyController>() {
                 match hk_ctrl.toggle_enabled(app) {
@@ -701,13 +938,6 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, menu_id: &str) {
                         }
                     }
                     Err(err) => error!(error = %err, "failed to toggle global hotkeys"),
-                }
-            }
-        }
-        KEY_SETTINGS_EDIT_CONFIG => {
-            if let Some(settings) = app.try_state::<SettingsController>() {
-                if let Err(err) = settings.open_config_file() {
-                    error!(error = %err, "failed to open state.json");
                 }
             }
         }
@@ -774,7 +1004,32 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, menu_id: &str) {
                 }
             }
 
+            if let Some(idx_str) = other.strip_prefix("bm-") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if let (Some(settings), Some(window)) = (
+                        app.try_state::<SettingsController>(),
+                        app.get_webview_window(MAIN_WINDOW_LABEL),
+                    ) {
+                        if let Some(url) = settings.bookmark_url_at(idx) {
+                            navigate_to_youtube_url(&window, &url);
+                        }
+                    }
+                    return;
+                }
+            }
+
             warn!(menu_id = other, "unhandled menu item");
+        }
+    }
+}
+
+fn snap_corner_from_menu<R: Runtime>(app: &AppHandle<R>, corner: SnapCorner) {
+    if let (Some(win_ctrl), Some(window)) = (
+        app.try_state::<WindowController>(),
+        app.get_webview_window(MAIN_WINDOW_LABEL),
+    ) {
+        if let Err(err) = win_ctrl.snap_to_corner(app, &window, corner) {
+            error!(error = %err, ?corner, "failed to snap window to corner");
         }
     }
 }

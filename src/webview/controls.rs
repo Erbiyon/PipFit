@@ -46,24 +46,19 @@ pub fn reload<R: Runtime>(window: &WebviewWindow<R>) {
     }
 }
 
-/// Reads the Windows clipboard, validates that it contains an HTTPS YouTube URL,
-/// and navigates the single WebView2 instance directly via `ICoreWebView2::Navigate`.
-pub fn open_youtube_from_clipboard<R: Runtime>(window: &WebviewWindow<R>) -> bool {
-    let Some(raw_text) = win32::read_clipboard_text() else {
-        warn!("clipboard does not contain readable Unicode text");
-        return false;
-    };
-
-    let validated = match validate_youtube_url(&raw_text) {
+/// Validates that `raw_url` is an allowed HTTPS YouTube URL and navigates the single
+/// WebView2 instance directly via `ICoreWebView2::Navigate`.
+pub fn navigate_to_youtube_url<R: Runtime>(window: &WebviewWindow<R>, raw_url: &str) -> bool {
+    let validated = match validate_youtube_url(raw_url) {
         Ok(url) => url,
         Err(err) => {
-            warn!(error = %err, "clipboard text is not a valid HTTPS YouTube URL");
+            warn!(error = %err, "URL is not a valid HTTPS YouTube URL");
             return false;
         }
     };
 
     let target = validated.to_string();
-    info!(url = %target, "navigating WebView2 to clipboard YouTube URL");
+    info!(url = %target, "navigating WebView2 to YouTube URL");
 
     #[cfg(windows)]
     let res = window.with_webview(move |platform_webview| {
@@ -80,6 +75,16 @@ pub fn open_youtube_from_clipboard<R: Runtime>(window: &WebviewWindow<R>) -> boo
 
     #[cfg(not(windows))]
     false
+}
+
+/// Reads the Windows clipboard, validates that it contains an HTTPS YouTube URL,
+/// and navigates the single WebView2 instance directly via `ICoreWebView2::Navigate`.
+pub fn open_youtube_from_clipboard<R: Runtime>(window: &WebviewWindow<R>) -> bool {
+    let Some(raw_text) = win32::read_clipboard_text() else {
+        warn!("clipboard does not contain readable Unicode text");
+        return false;
+    };
+    navigate_to_youtube_url(window, &raw_text)
 }
 
 /// Toggles native WebView2 audio mute (`ICoreWebView2_8::SetIsMuted`) without touching the DOM.
@@ -184,6 +189,40 @@ fn find_webview_render_host(
     found
 }
 
+#[cfg(windows)]
+fn post_virtual_key_to_render_host(owner_hwnd: windows::Win32::Foundation::HWND, vk: u16) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
+
+    let Some(target_hwnd) = find_webview_render_host(owner_hwnd) else {
+        warn!("Chrome_RenderWidgetHostHWND not found for native key dispatch");
+        return false;
+    };
+
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as isize;
+    let lparam_down = LPARAM(1isize | (scan << 16));
+    let lparam_up = LPARAM(1isize | (scan << 16) | (1isize << 30) | (1isize << 31));
+
+    let _ = unsafe {
+        PostMessageW(
+            Some(target_hwnd),
+            WM_KEYDOWN,
+            WPARAM(usize::from(vk)),
+            lparam_down,
+        )
+    };
+    let _ = unsafe {
+        PostMessageW(
+            Some(target_hwnd),
+            WM_KEYUP,
+            WPARAM(usize::from(vk)),
+            lparam_up,
+        )
+    };
+    true
+}
+
 /// Synchronizes YouTube's native HTML5 video fullscreen state with Borderless Compact Mode
 /// using Win32 key messages (`F` to enter, `Esc` to exit) with zero JS/CSS injection.
 pub fn sync_video_fullscreen_for_compact<R: Runtime>(
@@ -199,14 +238,9 @@ pub fn sync_video_fullscreen_for_compact<R: Runtime>(
 
         let _ = window.with_webview(move |platform_webview| {
             use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
-            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-            use windows::Win32::UI::Input::KeyboardAndMouse::{
-                MapVirtualKeyW, MAPVK_VK_TO_VSC,
-            };
-            use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
+            use windows::Win32::Foundation::HWND;
 
             let owner_hwnd = HWND(owner_hwnd_raw as *mut std::ffi::c_void);
-
             let controller = platform_webview.controller();
             let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
                 return;
@@ -224,38 +258,95 @@ pub fn sync_video_fullscreen_for_compact<R: Runtime>(
                 let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
             }
 
-            let Some(target_hwnd) = find_webview_render_host(owner_hwnd) else {
-                warn!("Chrome_RenderWidgetHostHWND not found for compact video fullscreen sync");
+            let vk: u16 = if enter_video_only { 0x46 } else { 0x1B };
+            if post_virtual_key_to_render_host(owner_hwnd, vk) {
+                info!(
+                    enter_video_only,
+                    "dispatched native fullscreen key to WebView2 render host"
+                );
+            }
+        });
+    }
+}
+
+/// Seeks YouTube playback by `-10s` (`J`) or `+10s` (`L`) natively via Win32 key messages
+/// without JS/CSS injection.
+pub fn seek_relative_10s<R: Runtime>(window: &WebviewWindow<R>, forward: bool) {
+    #[cfg(windows)]
+    {
+        let Ok(owner_hwnd) = win32::hwnd_from_window(window) else {
+            return;
+        };
+        let owner_hwnd_raw = owner_hwnd.0 as isize;
+
+        let _ = window.with_webview(move |platform_webview| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+            use windows::Win32::Foundation::HWND;
+
+            let owner_hwnd = HWND(owner_hwnd_raw as *mut std::ffi::c_void);
+            let controller = platform_webview.controller();
+            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+            let vk: u16 = if forward { 0x4C } else { 0x4A };
+            if post_virtual_key_to_render_host(owner_hwnd, vk) {
+                info!(forward, "dispatched native 10s seek key to WebView2 render host");
+            }
+        });
+    }
+}
+
+/// Strips YouTube's trailing `" - YouTube"` suffix and collapses whitespace for bookmark labels.
+pub fn clean_youtube_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_suffix(" - YouTube")
+        .or_else(|| (trimmed == "- YouTube").then_some(""))
+        .unwrap_or(trimmed)
+        .trim();
+    if stripped.is_empty() {
+        "YouTube".to_owned()
+    } else {
+        stripped.to_owned()
+    }
+}
+
+/// Queries the active WebView2 `(title, validated_url)` synchronously for bookmarking.
+pub fn query_current_page_info<R: Runtime>(window: &WebviewWindow<R>) -> Option<(String, String)> {
+    let out: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
+
+    #[cfg(windows)]
+    {
+        let out_clone = Arc::clone(&out);
+        let _ = window.with_webview(move |platform_webview| {
+            use webview2_com::take_pwstr;
+            use windows_core::PWSTR;
+
+            let Ok(core) = (unsafe { platform_webview.controller().CoreWebView2() }) else {
                 return;
             };
 
-            let vk: u16 = if enter_video_only { 0x46 } else { 0x1B };
-            let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as isize;
-            let lparam_down = LPARAM(1isize | (scan << 16));
-            let lparam_up = LPARAM(1isize | (scan << 16) | (1isize << 30) | (1isize << 31));
+            let mut uri_ptr = PWSTR::null();
+            if unsafe { core.Source(&mut uri_ptr) }.is_err() {
+                return;
+            }
+            let uri = take_pwstr(uri_ptr);
+            let Ok(validated) = validate_youtube_url(&uri) else {
+                return;
+            };
 
-            let _ = unsafe {
-                PostMessageW(
-                    Some(target_hwnd),
-                    WM_KEYDOWN,
-                    WPARAM(usize::from(vk)),
-                    lparam_down,
-                )
+            let mut title_ptr = PWSTR::null();
+            let title = if unsafe { core.DocumentTitle(&mut title_ptr) }.is_ok() {
+                clean_youtube_title(&take_pwstr(title_ptr))
+            } else {
+                "YouTube".to_owned()
             };
-            let _ = unsafe {
-                PostMessageW(
-                    Some(target_hwnd),
-                    WM_KEYUP,
-                    WPARAM(usize::from(vk)),
-                    lparam_up,
-                )
-            };
-            info!(
-                enter_video_only,
-                "dispatched native fullscreen key to WebView2 render host"
-            );
+
+            if let Ok(mut guard) = out_clone.lock() {
+                *guard = Some((title, validated.to_string()));
+            }
         });
     }
+
+    out.lock().ok().and_then(|g| g.clone())
 }
 
 /// Live media playback, mute, volume, and navigation state queried from WebView2 + WASAPI.
@@ -326,7 +417,17 @@ pub fn query_media_status<R: Runtime>(window: &WebviewWindow<R>) -> MediaStatusS
 
 #[cfg(test)]
 mod tests {
-    use super::{is_youtube_video_url, MediaStatusSnapshot};
+    use super::{clean_youtube_title, is_youtube_video_url, MediaStatusSnapshot};
+
+    #[test]
+    fn clean_youtube_title_strips_suffix_and_handles_empty() {
+        assert_eq!(
+            clean_youtube_title("Elden Ring Boss Guide - YouTube"),
+            "Elden Ring Boss Guide"
+        );
+        assert_eq!(clean_youtube_title(" - YouTube "), "YouTube");
+        assert_eq!(clean_youtube_title("   "), "YouTube");
+    }
 
     #[test]
     fn static_tray_snapshot_defaults_allow_navigation() {

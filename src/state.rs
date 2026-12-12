@@ -63,6 +63,12 @@ impl Default for WindowState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HotkeyBindings {
     pub gaming_mode: String,
@@ -71,6 +77,8 @@ pub struct HotkeyBindings {
     pub click_through: String,
     pub open_clipboard_url: String,
     pub play_pause: String,
+    pub seek_backward: String,
+    pub seek_forward: String,
     pub mute: String,
     pub volume_up: String,
     pub volume_down: String,
@@ -88,6 +96,8 @@ impl Default for HotkeyBindings {
             click_through: "Ctrl+Alt+Shift+X".to_owned(),
             open_clipboard_url: "Ctrl+Alt+Shift+V".to_owned(),
             play_pause: "Ctrl+Alt+Shift+P".to_owned(),
+            seek_backward: "Ctrl+Alt+Shift+J".to_owned(),
+            seek_forward: "Ctrl+Alt+Shift+L".to_owned(),
             mute: "Ctrl+Alt+Shift+M".to_owned(),
             volume_up: "Ctrl+Alt+Shift+ArrowUp".to_owned(),
             volume_down: "Ctrl+Alt+Shift+ArrowDown".to_owned(),
@@ -125,6 +135,8 @@ pub struct AppState {
     pub last_url: String,
     pub window: WindowState,
     pub preferences: Preferences,
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
 }
 
 impl Default for AppState {
@@ -134,6 +146,7 @@ impl Default for AppState {
             last_url: DEFAULT_YOUTUBE_URL.to_owned(),
             window: WindowState::default(),
             preferences: Preferences::default(),
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -353,6 +366,40 @@ mod tests {
 
         let loaded = load_state(&path);
         assert_eq!(loaded, AppState::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_state_migrates_legacy_json_without_bookmarks_or_seek_hotkeys() {
+        let dir = unique_temp_dir("legacy_v011");
+        fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("state.json");
+        let legacy = r#"{
+            "schema_version": 1,
+            "last_url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+            "window": {
+                "normal_bounds": { "x": 100, "y": 100, "width": 1280, "height": 760 },
+                "compact_bounds": { "x": 140, "y": 140, "width": 640, "height": 360 },
+                "maximized": false,
+                "compact_mode": false,
+                "always_on_top": true
+            },
+            "preferences": {
+                "gaming_mode": true,
+                "click_through_opacity": 230,
+                "global_hotkeys_enabled": true,
+                "hotkeys": {
+                    "gaming_mode": "Ctrl+Alt+Shift+G"
+                }
+            }
+        }"#;
+        fs::write(&path, legacy).expect("write legacy");
+
+        let loaded = load_state(&path);
+        assert!(loaded.bookmarks.is_empty());
+        assert_eq!(loaded.preferences.hotkeys.seek_backward, "Ctrl+Alt+Shift+J");
+        assert_eq!(loaded.preferences.hotkeys.seek_forward, "Ctrl+Alt+Shift+L");
 
         let _ = fs::remove_dir_all(&dir);
     }

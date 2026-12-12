@@ -23,6 +23,8 @@ pub struct WindowController {
     state_path: PathBuf,
     click_through: AtomicBool,
     reclaiming_compact_fullscreen: AtomicBool,
+    can_go_back: AtomicBool,
+    can_go_forward: AtomicBool,
     pre_click_through_topmost: Mutex<Option<bool>>,
     compact_bar: CompactBar,
     titlebar: TitleBar,
@@ -35,6 +37,8 @@ impl WindowController {
             state_path,
             click_through: AtomicBool::new(false),
             reclaiming_compact_fullscreen: AtomicBool::new(false),
+            can_go_back: AtomicBool::new(false),
+            can_go_forward: AtomicBool::new(false),
             pre_click_through_topmost: Mutex::new(None),
             compact_bar: CompactBar::new(),
             titlebar: TitleBar::new(),
@@ -50,6 +54,21 @@ impl WindowController {
             .lock()
             .map(|g| g.window.compact_mode)
             .unwrap_or(false)
+    }
+
+    /// Updates cached `CanGoBack` / `CanGoForward` navigation flags from WebView2 events
+    /// and repaints the integrated TitleBar icons when changed.
+    pub fn update_navigation_state<R: Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        can_back: bool,
+        can_forward: bool,
+    ) {
+        let prev_back = self.can_go_back.swap(can_back, Ordering::AcqRel);
+        let prev_fwd = self.can_go_forward.swap(can_forward, Ordering::AcqRel);
+        if prev_back != can_back || prev_fwd != can_forward {
+            self.refresh_titlebar_visual(window);
+        }
     }
 
     /// Reclaims Borderless Compact Mode window bounds after `tauri-runtime-wry`'s built-in
@@ -305,6 +324,65 @@ impl WindowController {
         Ok(())
     }
 
+    /// Snaps the window cleanly into a corner of the monitor currently containing it,
+    /// reserving top clearance when the floating `CompactBar` is visible.
+    pub fn snap_to_corner<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        window: &WebviewWindow<R>,
+        corner: monitor::SnapCorner,
+    ) -> Result<(), PipFitError> {
+        if window.is_fullscreen().unwrap_or(false) {
+            let _ = window.set_fullscreen(false);
+        }
+        if window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        }
+
+        let current_bounds = read_current_physical_bounds(window);
+        let (is_compact, fallback_bounds) = {
+            let guard = self
+                .shared_state
+                .lock()
+                .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
+            let fb = if guard.window.compact_mode {
+                guard.window.compact_bounds
+            } else {
+                guard.window.normal_bounds
+            };
+            (guard.window.compact_mode, fb)
+        };
+
+        let base = current_bounds.unwrap_or(fallback_bounds);
+        let (monitors, primary) = monitor::enumerate_work_areas();
+        let target = if let Some(work_area) = monitor::monitor_for_bounds(base, &monitors, primary) {
+            let scale = window.scale_factor().unwrap_or(1.0).clamp(1.0, 4.0);
+            let margin = (12.0 * scale).round() as i32;
+            monitor::compute_corner_snap_bounds(base, corner, work_area, margin, margin)
+        } else {
+            base
+        };
+
+        apply_physical_bounds(window, target);
+        if let Ok(hwnd) = win32::hwnd_from_window(window) {
+            win32::ensure_resizable_frame(hwnd);
+        }
+
+        if let Ok(mut guard) = self.shared_state.lock() {
+            guard.window.maximized = false;
+            if is_compact {
+                guard.window.compact_bounds = target;
+            } else {
+                guard.window.normal_bounds = target;
+            }
+        }
+
+        self.sync_chrome(app, window);
+        self.persist_if_not_gaming_mode(app);
+        info!(?corner, ?target, "snapped window to monitor corner");
+        Ok(())
+    }
+
     /// Updates Click-Through overlay opacity (`64..=255`) and applies it immediately if
     /// Click-Through mode is currently active.
     pub fn set_click_through_opacity<R: Runtime>(
@@ -378,13 +456,16 @@ impl WindowController {
 
         let is_fullscreen = window.is_fullscreen().unwrap_or(false);
         let is_maximized = window.is_maximized().unwrap_or(false);
+        let click_through = self.is_click_through();
         TitleBarStateSnapshot {
-            visible: !compact_mode && !is_fullscreen,
+            visible: !compact_mode && !is_fullscreen && !click_through,
             gaming_mode,
             always_on_top,
             compact_mode,
-            click_through: self.is_click_through(),
+            click_through,
             maximized: is_maximized,
+            can_go_back: self.can_go_back.load(Ordering::Acquire),
+            can_go_forward: self.can_go_forward.load(Ordering::Acquire),
         }
     }
 
@@ -431,6 +512,24 @@ impl WindowController {
                             warn!(error = %err, "failed to open titlebar dropdown menu");
                         }
                     }
+                }
+                TitleBarAction::GoBack => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::Back,
+                    );
+                }
+                TitleBarAction::GoForward => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::Forward,
+                    );
+                }
+                TitleBarAction::Reload => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::Reload,
+                    );
                 }
                 TitleBarAction::ToggleGamingMode => {
                     crate::hotkeys::execute_action(
