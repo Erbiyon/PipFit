@@ -48,6 +48,18 @@ All controls and preferences are exposed directly via PipFit's **single-row dark
 
 ---
 
+## Windows SmartScreen Note
+
+Because `pipfit.exe` is an unsigned open-source release (no commercial EV Code Signing certificate), Windows Defender SmartScreen may display *"Windows protected your PC — Unknown publisher"* on the first launch after downloading from GitHub.
+
+1. Verify the downloaded binary's SHA-256 hash against `SHA256SUMS.txt` on the Releases page:
+   ```powershell
+   Get-FileHash .\pipfit.exe -Algorithm SHA256
+   ```
+2. Click **More info → Run anyway** (or right-click `pipfit.exe` → **Properties** → check **Unblock** → **OK**).
+
+---
+
 ## Building, Testing & Benchmarking
 
 ### Prerequisites
