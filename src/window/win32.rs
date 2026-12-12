@@ -193,6 +193,14 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+/// Brings an existing `HWND` to the foreground (used before showing native popup menus).
+pub fn focus_hwnd(hwnd: HWND) {
+    // SAFETY: `hwnd` is a valid live window handle.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 /// Restores and brings an already-running PipFit window to the foreground.
 pub fn focus_existing_pipfit_window() {
     // SAFETY: `FindWindowW` searches top-level windows by title `"PipFit"`.

@@ -1,4 +1,6 @@
+pub mod compact_bar;
 pub mod monitor;
+pub mod titlebar;
 pub mod win32;
 
 use std::path::PathBuf;
@@ -11,14 +13,19 @@ use tracing::{info, warn};
 use crate::error::PipFitError;
 use crate::gaming_mode::GamingModeController;
 use crate::state::{save_state_atomic, AppState, WindowBounds};
+use crate::window::compact_bar::{CompactBar, CompactBarAction, CompactBarMode};
+use crate::window::titlebar::{TitleBar, TitleBarAction, TitleBarStateSnapshot};
 
 /// Coordinates window mode transitions (Always-on-Top, Borderless Compact Mode,
-/// Click-Through Overlay) and DPI-aware multi-monitor placement.
+/// Click-Through Overlay), integrated single-row TitleBar, and DPI-aware multi-monitor placement.
 pub struct WindowController {
     shared_state: Arc<Mutex<AppState>>,
     state_path: PathBuf,
     click_through: AtomicBool,
+    reclaiming_compact_fullscreen: AtomicBool,
     pre_click_through_topmost: Mutex<Option<bool>>,
+    compact_bar: CompactBar,
+    titlebar: TitleBar,
 }
 
 impl WindowController {
@@ -27,12 +34,62 @@ impl WindowController {
             shared_state,
             state_path,
             click_through: AtomicBool::new(false),
+            reclaiming_compact_fullscreen: AtomicBool::new(false),
             pre_click_through_topmost: Mutex::new(None),
+            compact_bar: CompactBar::new(),
+            titlebar: TitleBar::new(),
         }
     }
 
     pub fn is_click_through(&self) -> bool {
         self.click_through.load(Ordering::Acquire)
+    }
+
+    pub fn is_compact_mode(&self) -> bool {
+        self.shared_state
+            .lock()
+            .map(|g| g.window.compact_mode)
+            .unwrap_or(false)
+    }
+
+    /// Reclaims Borderless Compact Mode window bounds after `tauri-runtime-wry`'s built-in
+    /// `ContainsFullScreenElementChanged` handler asynchronously sets OS monitor fullscreen.
+    pub fn reclaim_compact_from_fullscreen<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        window: &WebviewWindow<R>,
+    ) {
+        if self
+            .reclaiming_compact_fullscreen
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+
+        let (is_compact, compact_bounds, is_topmost) = self
+            .shared_state
+            .lock()
+            .map(|g| (g.window.compact_mode, g.window.compact_bounds, g.window.always_on_top))
+            .unwrap_or((false, WindowBounds::default_compact(), false));
+
+        if is_compact {
+            let _ = window.set_fullscreen(false);
+            let (monitors, primary) = monitor::enumerate_work_areas();
+            let validated = monitor::validate_bounds_for_monitors(compact_bounds, &monitors, primary);
+            apply_physical_bounds(window, validated);
+            if let Ok(hwnd) = win32::hwnd_from_window(window) {
+                win32::ensure_resizable_frame(hwnd);
+                let _ = win32::set_topmost_no_activate(hwnd, is_topmost || self.is_click_through());
+            }
+            self.sync_chrome(app, window);
+            info!(
+                ?validated,
+                "contained YouTube HTML5 fullscreen inside Borderless Compact Mode"
+            );
+        }
+
+        self.reclaiming_compact_fullscreen
+            .store(false, Ordering::Release);
     }
 
     /// Applies persisted startup bounds validated against currently attached monitors,
@@ -52,24 +109,13 @@ impl WindowController {
         let (monitors, primary) = monitor::enumerate_work_areas();
         let validated = monitor::validate_bounds_for_monitors(target_saved, &monitors, primary);
 
-        if is_compact {
-            if let Err(err) = window.set_decorations(false) {
-                warn!(error = %err, "failed to disable decorations for startup compact mode");
-            }
-        }
-
         if !is_maximized {
             apply_physical_bounds(window, validated);
         }
 
-        if is_compact {
-            if let Ok(hwnd) = win32::hwnd_from_window(window) {
-                win32::ensure_resizable_frame(hwnd);
-            }
-        }
-
-        if state.window.always_on_top {
-            if let Ok(hwnd) = win32::hwnd_from_window(window) {
+        if let Ok(hwnd) = win32::hwnd_from_window(window) {
+            win32::ensure_resizable_frame(hwnd);
+            if state.window.always_on_top {
                 if let Err(err) = win32::set_topmost_no_activate(hwnd, true) {
                     warn!(error = %err, "failed to apply startup always-on-top");
                 }
@@ -94,6 +140,7 @@ impl WindowController {
 
         let hwnd = win32::hwnd_from_window(window)?;
         win32::set_topmost_no_activate(hwnd, next)?;
+        self.sync_chrome(app, window);
         self.persist_if_not_gaming_mode(app);
         info!(always_on_top = next, "toggled Always-on-Top");
         Ok(next)
@@ -110,14 +157,14 @@ impl WindowController {
         let is_minimized = window.is_minimized().unwrap_or(false);
         let is_maximized = window.is_maximized().unwrap_or(false);
 
-        let (next_compact, target_bounds) = {
+        let (next_compact, target_bounds, is_video_url) = {
             let mut guard = self
                 .shared_state
                 .lock()
                 .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
 
             let was_compact = guard.window.compact_mode;
-            if !is_minimized && !is_maximized {
+            if !is_minimized && !is_maximized && !window.is_fullscreen().unwrap_or(false) {
                 if let Some(bounds) = current_bounds {
                     if was_compact {
                         guard.window.compact_bounds = bounds;
@@ -134,23 +181,33 @@ impl WindowController {
             } else {
                 guard.window.normal_bounds
             };
-            (next, raw_target)
+            let is_video = crate::webview::controls::is_youtube_video_url(&guard.last_url);
+            (next, raw_target, is_video)
         };
 
         let (monitors, primary) = monitor::enumerate_work_areas();
         let validated = monitor::validate_bounds_for_monitors(target_bounds, &monitors, primary);
 
+        if window.is_fullscreen().unwrap_or(false) {
+            let _ = window.set_fullscreen(false);
+        }
         if is_maximized {
             let _ = window.unmaximize();
         }
-        window.set_decorations(!next_compact)?;
         apply_physical_bounds(window, validated);
 
-        if next_compact {
-            let hwnd = win32::hwnd_from_window(window)?;
+        if let Ok(hwnd) = win32::hwnd_from_window(window) {
             win32::ensure_resizable_frame(hwnd);
         }
 
+        self.sync_chrome(app, window);
+        if next_compact {
+            if is_video_url {
+                crate::webview::controls::sync_video_fullscreen_for_compact(window, true);
+            }
+        } else {
+            crate::webview::controls::sync_video_fullscreen_for_compact(window, false);
+        }
         self.persist_if_not_gaming_mode(app);
         info!(compact_mode = next_compact, "toggled Borderless Compact Mode");
         Ok(next_compact)
@@ -161,6 +218,7 @@ impl WindowController {
     /// Never persisted across restarts so the app always launches interactive.
     pub fn toggle_click_through<R: Runtime>(
         &self,
+        app: &AppHandle<R>,
         window: &WebviewWindow<R>,
     ) -> Result<bool, PipFitError> {
         let next = !self.is_click_through();
@@ -195,6 +253,7 @@ impl WindowController {
         }
 
         self.click_through.store(next, Ordering::Release);
+        self.sync_chrome(app, window);
         info!(click_through = next, "toggled Click-Through Overlay");
         Ok(next)
     }
@@ -207,7 +266,7 @@ impl WindowController {
         window: &WebviewWindow<R>,
     ) -> Result<(), PipFitError> {
         if self.is_click_through() {
-            let _ = self.toggle_click_through(window);
+            let _ = self.toggle_click_through(app, window);
         }
 
         let (_, primary) = monitor::enumerate_work_areas();
@@ -225,10 +284,12 @@ impl WindowController {
             default_normal
         };
 
+        if window.is_fullscreen().unwrap_or(false) {
+            let _ = window.set_fullscreen(false);
+        }
         if window.is_maximized().unwrap_or(false) {
             let _ = window.unmaximize();
         }
-        window.set_decorations(true)?;
         apply_physical_bounds(window, target);
 
         if let Ok(mut guard) = self.shared_state.lock() {
@@ -237,9 +298,289 @@ impl WindowController {
             guard.window.normal_bounds = target;
         }
 
+        self.sync_chrome(app, window);
+        crate::webview::controls::sync_video_fullscreen_for_compact(window, false);
         self.persist_if_not_gaming_mode(app);
         info!(?target, "reset window position to primary monitor center");
         Ok(())
+    }
+
+    /// Updates Click-Through overlay opacity (`64..=255`) and applies it immediately if
+    /// Click-Through mode is currently active.
+    pub fn set_click_through_opacity<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        window: &WebviewWindow<R>,
+        opacity: u8,
+    ) -> Result<u8, PipFitError> {
+        let clamped = opacity.max(64);
+        {
+            let mut guard = self
+                .shared_state
+                .lock()
+                .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
+            guard.preferences.click_through_opacity = clamped;
+        }
+
+        if self.is_click_through() {
+            let hwnd = win32::hwnd_from_window(window)?;
+            win32::set_click_through(hwnd, true, clamped)?;
+        }
+
+        self.persist_if_not_gaming_mode(app);
+        info!(opacity = clamped, "updated click-through overlay opacity");
+        Ok(clamped)
+    }
+
+    /// Updates the Borderless Compact Mode preset size and resizes immediately if Compact
+    /// Mode is currently active.
+    pub fn apply_compact_preset<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        window: &WebviewWindow<R>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), PipFitError> {
+        let (is_compact, target_bounds) = {
+            let mut guard = self
+                .shared_state
+                .lock()
+                .map_err(|e| PipFitError::WindowOp(format!("state lock poisoned: {e}")))?;
+            guard.window.compact_bounds.width = width.max(monitor::MIN_WINDOW_WIDTH);
+            guard.window.compact_bounds.height = height.max(monitor::MIN_WINDOW_HEIGHT);
+            (guard.window.compact_mode, guard.window.compact_bounds)
+        };
+
+        if is_compact {
+            let (monitors, primary) = monitor::enumerate_work_areas();
+            let validated = monitor::validate_bounds_for_monitors(target_bounds, &monitors, primary);
+            apply_physical_bounds(window, validated);
+            self.sync_chrome(app, window);
+        }
+
+        self.persist_if_not_gaming_mode(app);
+        info!(width, height, is_compact, "applied compact size preset");
+        Ok(())
+    }
+
+    fn titlebar_snapshot<R: Runtime>(&self, window: &WebviewWindow<R>) -> TitleBarStateSnapshot {
+        let (gaming_mode, always_on_top, compact_mode) = self
+            .shared_state
+            .lock()
+            .map(|g| {
+                (
+                    g.preferences.gaming_mode,
+                    g.window.always_on_top,
+                    g.window.compact_mode,
+                )
+            })
+            .unwrap_or((false, false, false));
+
+        let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+        let is_maximized = window.is_maximized().unwrap_or(false);
+        TitleBarStateSnapshot {
+            visible: !compact_mode && !is_fullscreen,
+            gaming_mode,
+            always_on_top,
+            compact_mode,
+            click_through: self.is_click_through(),
+            maximized: is_maximized,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn init_titlebar<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        window: &WebviewWindow<R>,
+        controller: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    ) {
+        let Ok(owner_hwnd) = win32::hwnd_from_window(window) else {
+            return;
+        };
+        let snapshot = self.titlebar_snapshot(window);
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let app_handle = app.clone();
+
+        self.titlebar.attach(owner_hwnd, controller, snapshot, scale, move |action| {
+            let app_for_main = app_handle.clone();
+            let _ = app_handle.run_on_main_thread(move || match action {
+                TitleBarAction::OpenSubmenu {
+                    kind,
+                    anchor_x,
+                    anchor_y,
+                } => {
+                    if let (Some(win_ctrl), Some(win)) = (
+                        app_for_main.try_state::<WindowController>(),
+                        app_for_main.get_webview_window(crate::webview::MAIN_WINDOW_LABEL),
+                    ) {
+                        let state_copy = win_ctrl
+                            .shared_state
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        if let Err(err) = crate::menu::show_titlebar_dropdown(
+                            &app_for_main,
+                            &win,
+                            &state_copy,
+                            win_ctrl.is_click_through(),
+                            kind,
+                            anchor_x,
+                            anchor_y,
+                        ) {
+                            warn!(error = %err, "failed to open titlebar dropdown menu");
+                        }
+                    }
+                }
+                TitleBarAction::ToggleGamingMode => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::GamingMode,
+                    );
+                }
+                TitleBarAction::ToggleAlwaysOnTop => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::AlwaysOnTop,
+                    );
+                }
+                TitleBarAction::ToggleCompactMode => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::CompactMode,
+                    );
+                }
+                TitleBarAction::ToggleClickThrough => {
+                    crate::hotkeys::execute_action(
+                        &app_for_main,
+                        crate::hotkeys::HotkeyAction::ClickThrough,
+                    );
+                }
+                TitleBarAction::Minimize => {
+                    if let Some(win) =
+                        app_for_main.get_webview_window(crate::webview::MAIN_WINDOW_LABEL)
+                    {
+                        let _ = win.minimize();
+                    }
+                }
+                TitleBarAction::ToggleMaximize => {
+                    if let Some(win) =
+                        app_for_main.get_webview_window(crate::webview::MAIN_WINDOW_LABEL)
+                    {
+                        if win.is_maximized().unwrap_or(false) {
+                            let _ = win.unmaximize();
+                        } else {
+                            let _ = win.maximize();
+                        }
+                    }
+                }
+                TitleBarAction::Close => {
+                    if let Some(win) =
+                        app_for_main.get_webview_window(crate::webview::MAIN_WINDOW_LABEL)
+                    {
+                        let _ = win.close();
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn sync_chrome<R: Runtime>(&self, app: &AppHandle<R>, window: &WebviewWindow<R>) {
+        #[cfg(windows)]
+        if let Ok(owner_hwnd) = win32::hwnd_from_window(window) {
+            let snapshot = self.titlebar_snapshot(window);
+            let scale = window.scale_factor().unwrap_or(1.0);
+            self.titlebar.sync(owner_hwnd, snapshot, scale);
+        }
+        self.sync_compact_bar(app, window);
+    }
+
+    /// Lightweight visual repaint for `WindowEvent::Resized` (host layout is already handled
+    /// synchronously by the `WM_SIZE` subclass without triggering extra resize events).
+    pub fn refresh_titlebar_visual<R: Runtime>(&self, window: &WebviewWindow<R>) {
+        #[cfg(windows)]
+        {
+            let snapshot = self.titlebar_snapshot(window);
+            let scale = window.scale_factor().unwrap_or(1.0);
+            self.titlebar.refresh_visual_state(snapshot, scale);
+        }
+    }
+
+    /// Synchronizes visibility, topmost Z-order, mode, and position of the native Win32
+    /// floating handle (`Move | Menu | Normal` in Compact Mode, `Move | Menu | Unlock`
+    /// while Click-Through Overlay is active).
+    pub fn sync_compact_bar<R: Runtime>(&self, app: &AppHandle<R>, window: &WebviewWindow<R>) {
+        let (is_compact, is_topmost) = self
+            .shared_state
+            .lock()
+            .map(|g| (g.window.compact_mode, g.window.always_on_top))
+            .unwrap_or((false, false));
+
+        let click_through = self.is_click_through();
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+        let visible = (is_compact || click_through) && !is_minimized && !is_fullscreen;
+        let topmost = is_topmost || click_through;
+        let mode = if click_through {
+            CompactBarMode::ClickThrough
+        } else {
+            CompactBarMode::Compact
+        };
+        let scale = window.scale_factor().unwrap_or(1.0);
+
+        #[cfg(windows)]
+        if let Ok(owner_hwnd) = win32::hwnd_from_window(window) {
+            let app_handle = app.clone();
+            self.compact_bar.sync_visibility_and_position(
+                owner_hwnd,
+                visible,
+                topmost,
+                mode,
+                scale,
+                move |action| {
+                    let app_for_main = app_handle.clone();
+                    let _ = app_handle.run_on_main_thread(move || match action {
+                        CompactBarAction::OpenMenu => {
+                            if let (Some(win_ctrl), Some(win)) = (
+                                app_for_main.try_state::<WindowController>(),
+                                app_for_main.get_webview_window(crate::webview::MAIN_WINDOW_LABEL),
+                            ) {
+                                let snapshot = win_ctrl
+                                    .shared_state
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_default();
+                                if let Err(err) = crate::menu::show_popup_menu(
+                                    &app_for_main,
+                                    &win,
+                                    &snapshot,
+                                    win_ctrl.is_click_through(),
+                                ) {
+                                    warn!(error = %err, "failed to open compact bar popup menu");
+                                }
+                            }
+                        }
+                        CompactBarAction::ExitCompact => {
+                            crate::hotkeys::execute_action(
+                                &app_for_main,
+                                crate::hotkeys::HotkeyAction::CompactMode,
+                            );
+                        }
+                        CompactBarAction::DisableClickThrough => {
+                            if app_for_main
+                                .try_state::<WindowController>()
+                                .is_some_and(|w| w.is_click_through())
+                            {
+                                crate::hotkeys::execute_action(
+                                    &app_for_main,
+                                    crate::hotkeys::HotkeyAction::ClickThrough,
+                                );
+                            }
+                        }
+                    });
+                },
+            );
+        }
     }
 
     fn persist_if_not_gaming_mode<R: Runtime>(&self, app: &AppHandle<R>) {

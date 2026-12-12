@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindo
 use tracing::{debug, error, info, warn};
 
 use crate::error::PipFitError;
+use crate::menu::MenuSyncHandles;
 use crate::state::{validate_youtube_url, AppState};
 use crate::window::WindowController;
 
@@ -144,6 +145,7 @@ pub fn create_main_window<R: Runtime>(
     let mut builder =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(start_url))
             .title("PipFit")
+            .decorations(false)
             .min_inner_size(320.0, 200.0)
             .resizable(true)
             .always_on_top(always_on_top)
@@ -168,11 +170,15 @@ pub fn create_main_window<R: Runtime>(
     let window = builder.build()?;
 
     // Validate and apply persisted bounds against attached monitors (handles multi-monitor
-    // coordinates, DPI physical pixels, compact mode decorations, and disconnected-monitor fallback).
+    // coordinates, DPI physical pixels, and disconnected-monitor fallback).
     WindowController::apply_validated_startup_bounds(&window, &state_snapshot);
 
     #[cfg(windows)]
     attach_windows_webview2_handlers(&window, shared_state)?;
+
+    if let Some(win_ctrl) = app.try_state::<WindowController>() {
+        win_ctrl.sync_chrome(app, &window);
+    }
 
     Ok(window)
 }
@@ -186,21 +192,31 @@ fn attach_windows_webview2_handlers<R: Runtime>(
     shared_state: Arc<Mutex<AppState>>,
 ) -> Result<(), PipFitError> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        ICoreWebView2_8, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
     };
     use webview2_com::{
-        take_pwstr, ContainsFullScreenElementChangedEventHandler, ProcessFailedEventHandler,
-        SourceChangedEventHandler,
+        take_pwstr, ContainsFullScreenElementChangedEventHandler,
+        IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+        NavigationCompletedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
     };
-    use windows_core::PWSTR;
+    use windows_core::{Interface, PWSTR};
 
     let fs_window = window.clone();
+    let nav_window = window.clone();
     let recovery_app = window.app_handle().clone();
+    let startup_compact = shared_state
+        .lock()
+        .map(|g| g.window.compact_mode)
+        .unwrap_or(false);
+    let startup_compact_pending = Arc::new(AtomicBool::new(startup_compact));
     window.with_webview(move |platform_webview| {
         let controller = platform_webview.controller();
+        if let Some(win_ctrl) = recovery_app.try_state::<WindowController>() {
+            win_ctrl.init_titlebar(&recovery_app, &fs_window, controller.clone());
+        }
         let core_webview = match unsafe { controller.CoreWebView2() } {
             Ok(wv) => wv,
             Err(err) => {
@@ -319,9 +335,24 @@ fn attach_windows_webview2_handlers<R: Runtime>(
                     let mut is_fullscreen = windows_core::BOOL::from(false);
                     if unsafe { wv.ContainsFullScreenElement(&mut is_fullscreen) }.is_ok() {
                         let entering = is_fullscreen.as_bool();
-                        debug!(fullscreen = entering, "WebView2 fullscreen state changed");
-                        if let Err(err) = fs_window.set_fullscreen(entering) {
-                            warn!(error = %err, fullscreen = entering, "failed to sync window fullscreen state");
+                        let app = fs_window.app_handle();
+                        let win_ctrl = app.try_state::<WindowController>();
+                        let is_compact = win_ctrl.as_ref().is_some_and(|c| c.is_compact_mode());
+                        debug!(
+                            fullscreen = entering,
+                            compact_mode = is_compact,
+                            "WebView2 fullscreen state changed"
+                        );
+                        // In Borderless Compact Mode, keep YouTube's HTML5 fullscreen element
+                        // contained inside the compact borderless window so the floating
+                        // CompactBar (`Move | Menu | Normal`) remains visible above the video.
+                        if !(is_compact && entering) {
+                            if let Err(err) = fs_window.set_fullscreen(entering) {
+                                warn!(error = %err, fullscreen = entering, "failed to sync window fullscreen state");
+                            }
+                        }
+                        if let Some(win_ctrl) = win_ctrl {
+                            win_ctrl.sync_chrome(app, &fs_window);
                         }
                     }
                 }
@@ -336,6 +367,104 @@ fn attach_windows_webview2_handlers<R: Runtime>(
             warn!(error = %err, "failed to register ICoreWebView2::ContainsFullScreenElementChanged handler");
         } else {
             info!("registered native WebView2 ContainsFullScreenElementChanged handler");
+        }
+
+        // 4. Native WebView2 audio state synchronization (zero JS injection / zero polling).
+        if let Ok(core8) = core_webview.cast::<ICoreWebView2_8>() {
+            let mute_app = recovery_app.clone();
+            let mute_handler = IsMutedChangedEventHandler::create(Box::new(move |sender, _args| {
+                if let Some(wv) = sender {
+                    if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                        let mut muted = windows_core::BOOL::from(false);
+                        if unsafe { wv8.IsMuted(&mut muted) }.is_ok() {
+                            if let Some(sync) = mute_app.try_state::<MenuSyncHandles<tauri::Wry>>() {
+                                sync.sync_muted(muted.as_bool());
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let mut mute_token = 0i64;
+            if let Err(err) = unsafe { core8.add_IsMutedChanged(&mute_handler, &mut mute_token) } {
+                warn!(error = %err, "failed to register ICoreWebView2_8::IsMutedChanged handler");
+            } else {
+                info!("registered native WebView2 IsMutedChanged handler");
+            }
+
+            let play_app = recovery_app.clone();
+            let play_handler =
+                IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _args| {
+                    if let Some(wv) = sender {
+                        if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                            let mut playing = windows_core::BOOL::from(false);
+                            if unsafe { wv8.IsDocumentPlayingAudio(&mut playing) }.is_ok() {
+                                if let Some(sync) =
+                                    play_app.try_state::<MenuSyncHandles<tauri::Wry>>()
+                                {
+                                    sync.sync_playing(playing.as_bool());
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                }));
+            let mut play_token = 0i64;
+            if let Err(err) =
+                unsafe { core8.add_IsDocumentPlayingAudioChanged(&play_handler, &mut play_token) }
+            {
+                warn!(error = %err, "failed to register ICoreWebView2_8::IsDocumentPlayingAudioChanged handler");
+            } else {
+                info!("registered native WebView2 IsDocumentPlayingAudioChanged handler");
+            }
+        } else {
+            warn!("ICoreWebView2_8 unavailable; live audio menu sync disabled");
+        }
+
+        // 5. Startup auto-entry into Video-Only fullscreen when launching in persisted Compact Mode.
+        let nav_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let mut is_success = windows_core::BOOL::from(false);
+            if let Some(event_args) = args {
+                let _ = unsafe { event_args.IsSuccess(&mut is_success) };
+            }
+            if is_success.as_bool() && startup_compact_pending.swap(false, Ordering::AcqRel) {
+                if let Some(wv) = sender {
+                    let mut uri_ptr = PWSTR::null();
+                    if unsafe { wv.Source(&mut uri_ptr) }.is_ok() {
+                        let uri = take_pwstr(uri_ptr);
+                        let app = nav_window.app_handle();
+                        let is_compact = app
+                            .try_state::<WindowController>()
+                            .is_some_and(|c| c.is_compact_mode());
+                        if is_compact && controls::is_youtube_video_url(&uri) {
+                            let deferred_app = app.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(1500));
+                                let app_for_main = deferred_app.clone();
+                                let _ = deferred_app.run_on_main_thread(move || {
+                                    if let (Some(win_ctrl), Some(win)) = (
+                                        app_for_main.try_state::<WindowController>(),
+                                        app_for_main.get_webview_window(MAIN_WINDOW_LABEL),
+                                    ) {
+                                        if win_ctrl.is_compact_mode() {
+                                            controls::sync_video_fullscreen_for_compact(&win, true);
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut nav_token = 0i64;
+        if let Err(err) =
+            unsafe { core_webview.add_NavigationCompleted(&nav_handler, &mut nav_token) }
+        {
+            warn!(error = %err, "failed to register ICoreWebView2::NavigationCompleted handler");
+        } else {
+            info!("registered native WebView2 NavigationCompleted handler");
         }
     })?;
 

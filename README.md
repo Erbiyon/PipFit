@@ -12,15 +12,25 @@
 
 ---
 
-## Features & Default Global Hotkeys
+## Features, Menus & Default Global Hotkeys
 
-All controls are exposed through the **Windows System Tray** and configurable **Global Hotkeys** (editable in `%LOCALAPPDATA%\PipFit\state.json`):
+All controls and preferences are exposed directly via PipFit's **single-row dark integrated Titlebar** (`PipFit | View | Media | Settings` dropdowns on the left, `Game | Pin | Compact | Overlay` quick toggles + window controls on the right), the **Windows System Tray** (with mirrored **View**, **Media & Navigation**, and **Settings** submenus), and configurable **Global Hotkeys** (editable in `%LOCALAPPDATA%\PipFit\state.json`):
+
+* **Native `Settings` Menu (TitleBar & System Tray):**
+  * Toggle **Enable Global Hotkeys**
+  * **Overlay Opacity** presets (`100%`, `90% Default`, `80%`, `70%`, `50%`) with active checkmark (`✓`)
+  * **Compact Size Preset** (`Small 640x360`, `Medium 800x450`, `Large 960x540` — 16:9) with active checkmark (`✓`)
+  * **Edit Config & Hotkeys (`state.json`)** in Notepad + **Reload Settings & Hotkeys** live without restarting
+  * **Open Logs Folder** + **Reset Settings to Defaults**
+* **Live `Media` Menu Indicators:**
+  * Shows live checkmarks (`✓`) for **Play / Pause** (`IsDocumentPlayingAudio`) and **Mute / Unmute** (`IsMuted`), live per-app WASAPI volume (`[XX%]`), and automatic Back/Forward history availability.
+  *(Note: the Window TitleBar hides automatically in Borderless Compact Mode and HTML5 Fullscreen; a lightweight Win32 floating handle stays visible above the top-right corner in Borderless Compact Mode (`Move | Menu | Normal`) and during Click-Through Overlay (`Move | Menu | Unlock`)—and left/right-clicking the System Tray icon also opens the full menu).*
 
 | Action | Default Hotkey | Notes |
 |---|---|---|
 | **Gaming Mode** | `Ctrl+Alt+Shift+G` | Switches `tracing` logs to `ERROR` only; suppresses non-essential disk writes; zero background timers/IPC; keeps Normal priority & full GPU decode |
 | **Always on Top** | `Ctrl+Alt+Shift+T` | Toggles `WS_EX_TOPMOST` with `SWP_NOACTIVATE` (never steals game focus) |
-| **Borderless Compact Mode** | `Ctrl+Alt+Shift+C` | Frameless resizable window triggering YouTube's responsive compact layout |
+| **Borderless Compact Mode** | `Ctrl+Alt+Shift+C` | Frameless resizable 16:9 compact window that auto-enters Video-Only HTML5 playback on YouTube video URLs while keeping `Move \| Menu \| Normal` visible for 1-click restore |
 | **Click-Through Overlay** | `Ctrl+Alt+Shift+X` | Toggles `WS_EX_LAYERED \| WS_EX_TRANSPARENT` + Always-on-Top (never persisted across restarts) |
 | **Open YouTube URL from Clipboard** | `Ctrl+Alt+Shift+V` | Validates HTTPS YouTube domains (`youtube.com`, `youtu.be`, `m.youtube.com`, `music.youtube.com`) |
 | **Play / Pause** | `Ctrl+Alt+Shift+P` | Sends non-focus-stealing `VK_MEDIA_PLAY_PAUSE` |

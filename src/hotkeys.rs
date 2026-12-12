@@ -11,8 +11,9 @@ use tracing::{error, info, warn};
 use crate::audio;
 use crate::error::PipFitError;
 use crate::gaming_mode::GamingModeController;
+use crate::menu::MenuSyncHandles;
 use crate::state::{save_state_atomic, AppState, HotkeyBindings};
-use crate::tray::{tooltip_for_mode, TrayMenuHandles, TRAY_ID};
+use crate::tray::{tooltip_for_mode, TRAY_ID};
 use crate::webview::{controls, MAIN_WINDOW_LABEL};
 use crate::window::WindowController;
 
@@ -43,11 +44,17 @@ pub fn execute_action<R: Runtime>(app: &AppHandle<R>, action: HotkeyAction) {
             if let Some(controller) = app.try_state::<GamingModeController>() {
                 match controller.toggle() {
                     Ok(enabled) => {
-                        if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+                        if let Some(handles) = app.try_state::<MenuSyncHandles<R>>() {
                             handles.sync_gaming_mode(enabled);
                         }
                         if let Some(tray) = app.tray_by_id(TRAY_ID) {
                             let _ = tray.set_tooltip(Some(tooltip_for_mode(enabled)));
+                        }
+                        if let (Some(win_ctrl), Some(window)) = (
+                            app.try_state::<WindowController>(),
+                            app.get_webview_window(MAIN_WINDOW_LABEL),
+                        ) {
+                            win_ctrl.sync_chrome(app, &window);
                         }
                     }
                     Err(err) => error!(error = %err, "failed to toggle Gaming Mode"),
@@ -61,7 +68,7 @@ pub fn execute_action<R: Runtime>(app: &AppHandle<R>, action: HotkeyAction) {
             ) {
                 match win_ctrl.toggle_always_on_top(app, &window) {
                     Ok(enabled) => {
-                        if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+                        if let Some(handles) = app.try_state::<MenuSyncHandles<R>>() {
                             handles.sync_always_on_top(enabled);
                         }
                     }
@@ -76,7 +83,7 @@ pub fn execute_action<R: Runtime>(app: &AppHandle<R>, action: HotkeyAction) {
             ) {
                 match win_ctrl.toggle_compact_mode(app, &window) {
                     Ok(enabled) => {
-                        if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+                        if let Some(handles) = app.try_state::<MenuSyncHandles<R>>() {
                             handles.sync_compact_mode(enabled);
                         }
                     }
@@ -89,9 +96,9 @@ pub fn execute_action<R: Runtime>(app: &AppHandle<R>, action: HotkeyAction) {
                 app.try_state::<WindowController>(),
                 app.get_webview_window(MAIN_WINDOW_LABEL),
             ) {
-                match win_ctrl.toggle_click_through(&window) {
+                match win_ctrl.toggle_click_through(app, &window) {
                     Ok(enabled) => {
-                        if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+                        if let Some(handles) = app.try_state::<MenuSyncHandles<R>>() {
                             handles.sync_click_through(enabled);
                         }
                     }
@@ -134,7 +141,7 @@ pub fn execute_action<R: Runtime>(app: &AppHandle<R>, action: HotkeyAction) {
             ) {
                 match win_ctrl.reset_to_primary_center(app, &window) {
                     Ok(()) => {
-                        if let Some(handles) = app.try_state::<TrayMenuHandles<R>>() {
+                        if let Some(handles) = app.try_state::<MenuSyncHandles<R>>() {
                             handles.sync_compact_mode(false);
                             handles.sync_click_through(false);
                         }
@@ -223,6 +230,18 @@ impl HotkeyController {
         }
         if let Ok(mut guard) = self.bindings.lock() {
             guard.clear();
+        }
+    }
+
+    /// Reloads global hotkey registrations from current `AppState` preferences (used when
+    /// settings are edited/reloaded or reset to defaults).
+    pub fn reload_bindings<R: Runtime>(&self, app: &AppHandle<R>, enabled: bool) {
+        self.unregister_all(app);
+        self.enabled.store(enabled, Ordering::Release);
+        if enabled {
+            self.register_from_state(app);
+        } else {
+            info!("global hotkeys disabled after settings reload");
         }
     }
 

@@ -36,7 +36,7 @@ impl WindowBounds {
             x: 100,
             y: 100,
             width: 640,
-            height: 390,
+            height: 360,
         }
     }
 }

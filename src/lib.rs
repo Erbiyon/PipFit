@@ -3,6 +3,8 @@ pub mod error;
 pub mod gaming_mode;
 pub mod hotkeys;
 pub mod logging;
+pub mod menu;
+pub mod settings;
 pub mod state;
 pub mod tray;
 pub mod webview;
@@ -17,6 +19,7 @@ use tracing::{error, info, warn, Level};
 
 use crate::gaming_mode::GamingModeController;
 use crate::hotkeys::HotkeyController;
+use crate::settings::SettingsController;
 use crate::state::{
     load_state, resolve_app_data_dir, resolve_webview_user_data_dir, save_state_atomic,
     state_file_path, AppState, WindowBounds,
@@ -69,6 +72,7 @@ pub fn run() -> anyhow::Result<()> {
     let flushed_on_exit = Arc::new(AtomicBool::new(false));
     let close_flushed = Arc::clone(&flushed_on_exit);
 
+    let log_dir = logging_guard.log_dir().to_path_buf();
     let gaming_controller = GamingModeController::new(
         initial_gaming_mode,
         logging_guard,
@@ -81,6 +85,8 @@ pub fn run() -> anyhow::Result<()> {
         Arc::clone(&shared_state),
         state_path.clone(),
     );
+    let settings_controller =
+        SettingsController::new(Arc::clone(&shared_state), state_path.clone(), log_dir);
 
     let recovery_coordinator =
         RecoveryCoordinator::new(user_data_dir.clone(), Arc::clone(&shared_state));
@@ -98,15 +104,18 @@ pub fn run() -> anyhow::Result<()> {
         .manage(gaming_controller)
         .manage(window_controller)
         .manage(hotkey_controller)
+        .manage(settings_controller)
         .manage(recovery_coordinator)
+        .on_menu_event(|app, event| menu::handle_menu_event(app, event.id().as_ref()))
         .setup(move |app| {
             let handle = app.handle();
             let snapshot = setup_state
                 .lock()
                 .expect("shared state mutex should not be poisoned")
                 .clone();
-            let tray_handles = tray::init_tray(handle, &snapshot)?;
-            app.manage(tray_handles);
+            let sync_handles = menu::MenuSyncHandles::new();
+            tray::init_tray(handle, &snapshot, &sync_handles)?;
+            app.manage(sync_handles);
             webview::create_main_window(handle, user_data_dir, setup_state)?;
             handle.state::<HotkeyController>().register_from_state(handle);
             Ok(())
@@ -115,15 +124,41 @@ pub fn run() -> anyhow::Result<()> {
             if window.label() != MAIN_WINDOW_LABEL {
                 return;
             }
-            if let WindowEvent::CloseRequested { .. } = event {
-                let is_recovering = window
-                    .app_handle()
-                    .try_state::<RecoveryCoordinator>()
-                    .is_some_and(|r| r.is_recovering());
-                if !is_recovering {
-                    capture_window_geometry(window, &shared_state);
-                    flush_state_once(&state_path, &shared_state, &close_flushed);
+            match event {
+                WindowEvent::Moved(_) => {
+                    let app = window.app_handle();
+                    if let (Some(win_ctrl), Some(wv)) = (
+                        app.try_state::<WindowController>(),
+                        app.get_webview_window(MAIN_WINDOW_LABEL),
+                    ) {
+                        win_ctrl.sync_compact_bar(app, &wv);
+                    }
                 }
+                WindowEvent::Resized(_) => {
+                    let app = window.app_handle();
+                    if let (Some(win_ctrl), Some(wv)) = (
+                        app.try_state::<WindowController>(),
+                        app.get_webview_window(MAIN_WINDOW_LABEL),
+                    ) {
+                        if win_ctrl.is_compact_mode() && wv.is_fullscreen().unwrap_or(false) {
+                            win_ctrl.reclaim_compact_from_fullscreen(app, &wv);
+                            return;
+                        }
+                        win_ctrl.refresh_titlebar_visual(&wv);
+                        win_ctrl.sync_compact_bar(app, &wv);
+                    }
+                }
+                WindowEvent::CloseRequested { .. } => {
+                    let is_recovering = window
+                        .app_handle()
+                        .try_state::<RecoveryCoordinator>()
+                        .is_some_and(|r| r.is_recovering());
+                    if !is_recovering {
+                        capture_window_geometry(window, &shared_state);
+                        flush_state_once(&state_path, &shared_state, &close_flushed);
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -172,10 +207,11 @@ fn capture_window_geometry<R: tauri::Runtime>(
 ) {
     let is_maximized = window.is_maximized().unwrap_or(false);
     let is_minimized = window.is_minimized().unwrap_or(false);
+    let is_fullscreen = window.is_fullscreen().unwrap_or(false);
 
     if let Ok(mut guard) = shared_state.lock() {
         guard.window.maximized = is_maximized;
-        if !is_maximized && !is_minimized {
+        if !is_maximized && !is_minimized && !is_fullscreen {
             if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
                 let bounds = WindowBounds {
                     x: pos.x,

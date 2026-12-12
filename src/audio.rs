@@ -55,6 +55,54 @@ pub fn toggle_play_pause() {}
 /// belonging to `pipfit.exe` and its descendant `msedgewebview2.exe` processes.
 #[cfg(windows)]
 pub fn adjust_pipfit_volume(delta: f32) {
+    let mut adjusted = 0u32;
+    with_pipfit_audio_sessions(|session_pid, simple_vol| {
+        if let Ok(current) = unsafe { simple_vol.GetMasterVolume() } {
+            let next = (current + delta).clamp(0.0, 1.0);
+            if unsafe { simple_vol.SetMasterVolume(next, std::ptr::null()) }.is_ok() {
+                adjusted += 1;
+                info!(
+                    pid = session_pid,
+                    volume_pct = (next * 100.0).round() as u32,
+                    "adjusted PipFit WASAPI session volume"
+                );
+            }
+        }
+        true
+    });
+
+    if adjusted == 0 {
+        debug!("no active PipFit WASAPI audio session found to adjust");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn adjust_pipfit_volume(_delta: f32) {}
+
+/// Returns the current WASAPI per-application audio volume (`0..=100`) for `pipfit.exe` or its
+/// descendant `msedgewebview2.exe` sessions, or `None` if no active session exists yet.
+#[cfg(windows)]
+pub fn get_pipfit_volume_percent() -> Option<u32> {
+    let mut volume_pct = None;
+    with_pipfit_audio_sessions(|_session_pid, simple_vol| {
+        if let Ok(current) = unsafe { simple_vol.GetMasterVolume() } {
+            volume_pct = Some((current * 100.0).round().clamp(0.0, 100.0) as u32);
+            return false;
+        }
+        true
+    });
+    volume_pct
+}
+
+#[cfg(not(windows))]
+pub fn get_pipfit_volume_percent() -> Option<u32> {
+    None
+}
+
+#[cfg(windows)]
+fn with_pipfit_audio_sessions(
+    mut visitor: impl FnMut(u32, &windows::Win32::Media::Audio::ISimpleAudioVolume) -> bool,
+) {
     use windows::Win32::Media::Audio::{
         eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
         ISimpleAudioVolume, MMDeviceEnumerator,
@@ -83,7 +131,6 @@ pub fn adjust_pipfit_volume(delta: f32) {
             let sessions = session_mgr.GetSessionEnumerator()?;
             let count = sessions.GetCount()?;
 
-            let mut adjusted = 0u32;
             for idx in 0..count {
                 let Ok(ctrl) = sessions.GetSession(idx) else {
                     continue;
@@ -98,28 +145,16 @@ pub fn adjust_pipfit_volume(delta: f32) {
                     continue;
                 }
                 if let Ok(simple_vol) = ctrl.cast::<ISimpleAudioVolume>() {
-                    if let Ok(current) = simple_vol.GetMasterVolume() {
-                        let next = (current + delta).clamp(0.0, 1.0);
-                        if simple_vol.SetMasterVolume(next, std::ptr::null()).is_ok() {
-                            adjusted += 1;
-                            info!(
-                                pid = session_pid,
-                                volume_pct = (next * 100.0).round() as u32,
-                                "adjusted PipFit WASAPI session volume"
-                            );
-                        }
+                    if !visitor(session_pid, &simple_vol) {
+                        break;
                     }
                 }
-            }
-
-            if adjusted == 0 {
-                debug!("no active PipFit WASAPI audio session found to adjust");
             }
             Ok(())
         })();
 
         if let Err(err) = result {
-            warn!(error = %err, "WASAPI volume adjustment failed");
+            warn!(error = %err, "WASAPI session query failed");
         }
 
         if should_uninit {
@@ -127,9 +162,6 @@ pub fn adjust_pipfit_volume(delta: f32) {
         }
     }
 }
-
-#[cfg(not(windows))]
-pub fn adjust_pipfit_volume(_delta: f32) {}
 
 #[cfg(windows)]
 fn collect_process_tree_pids(root_pid: u32) -> HashSet<u32> {
